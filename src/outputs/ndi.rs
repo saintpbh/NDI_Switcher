@@ -29,7 +29,7 @@ impl NdiSender {
             let mut video_frame: NDIlib_video_frame_v2_t = std::mem::zeroed();
             video_frame.xres = frame.width as i32;
             video_frame.yres = frame.height as i32;
-            video_frame.FourCC = NDIlib_FourCC_video_type_e_NDIlib_FourCC_type_BGRA;
+            video_frame.FourCC = NDIlib_FourCC_video_type_e_NDIlib_FourCC_type_RGBA;
             video_frame.p_data = frame.data.as_ptr() as *mut u8;
             video_frame.__bindgen_anon_1.line_stride_in_bytes = (frame.width * 4) as i32;
             video_frame.frame_rate_N = 30000;

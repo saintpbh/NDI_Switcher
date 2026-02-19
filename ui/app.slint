@@ -2,75 +2,34 @@ import {
     Button,
     VerticalBox,
     HorizontalBox,
-    GridBox,
+    LineEdit,
     ListView,
+    StandardTableView,
 } from "std-widgets.slint";
-
-export component ProgramWindow inherits Window {
-    title: "PROGRAM OUTPUT";
-    width: 1280px;
-    height: 720px;
-    background: black;
-    in property <image> pgm_image;
-    Image {
-        source: pgm_image;
-        width: 100%;
-        height: 100%;
-        image-fit: contain;
-    }
-}
 
 component Monitor {
     in property <string> title;
-    in property <string> source_name: "NO SOURCE";
+    in property <string> source_name;
     in property <image> frame;
-    in property <brush> accent_color: #333;
     in property <bool> is_live: false;
-    Rectangle {
-        background: #0a0a0d;
-        border-color: is_live ? #ff3333 : #33363f;
-        border-width: 2px;
-        border-radius: 4px;
-        clip: true;
 
-        VerticalBox {
-            padding: 0;
-            spacing: 0;
-            
-            // Header
-            Rectangle {
-                height: 24px;
-                background: is_live ? #ff3333.darker(50%) : #1a1b1f;
-                HorizontalBox {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    alignment: space-between;
-                    Text {
-                        text: title;
-                        color: is_live ? #fff : #8e9196;
-                        font-size: 11px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
+    VerticalLayout {
+        spacing: 4px;
+        Text {
+            text: title;
+            color: is_live ? #ff453a : #007aff;
+            font-size: 14px;
+            font-weight: 900;
+            horizontal-alignment: center;
+        }
 
-                    if is_live: Rectangle {
-                        width: 40px;
-                        height: 14px;
-                        background: #ff3333;
-                        border-radius: 2px;
-                        Text {
-                            text: "LIVE";
-                            color: white;
-                            font-size: 9px;
-                            font-weight: 900;
-                            vertical-alignment: center;
-                            horizontal-alignment: center;
-                        }
-                    }
-                }
-            }
+        Rectangle {
+            background: #1a1a1a;
+            border-radius: 4px;
+            border-width: 2px;
+            border-color: is_live ? #ff453a : #333;
+            clip: true;
 
-            // Image Area
             Image {
                 source: frame;
                 width: 100%;
@@ -78,18 +37,26 @@ component Monitor {
                 image-fit: contain;
             }
 
-            // Footer / Source Name
             Rectangle {
-                height: 20px;
-                background: #00000044;
+                vertical-stretch: 0;
+                height: 30px;
+                y: parent.height - self.height;
+                background: #00000088;
                 Text {
                     text: source_name;
-                    color: is_live ? #ffaaaa : #aaa;
-                    font-size: 10px;
-                    horizontal-alignment: center;
+                    color: #fff;
+                    font-size: 12px;
+                    font-weight: 700;
+                    x: 10px;
                     vertical-alignment: center;
-                    overflow: elide;
                 }
+            }
+
+            if is_live: Rectangle {
+                width: 100%;
+                height: 100%;
+                border-width: 4px;
+                border-color: #ff453ae0;
             }
         }
     }
@@ -101,60 +68,33 @@ component BusButton {
     in property <bool> is_pgm;
     in property <bool> has_source: false;
     callback clicked();
+    width: 64px;
+    height: 54px;
+
     Rectangle {
-        background: active ? (is_pgm ? #ff3333 : #2ecc71) : (has_source ? #1e2026 : #131418);
+        background: active ? (is_pgm ? #ff453a : #32d74b) : (has_source ? #444 : #1a1a1a);
         border-radius: 6px;
         border-width: 1px;
-        border-color: active ? (is_pgm ? #ff6666 : #58d68d) : #2a2d36;
-        height: 48px;
-        width: 80px;
-        animate background { duration: 150ms; }
-
-        VerticalBox {
+        border-color: active ? #fff : #444;
+        clip: true;
+        VerticalLayout {
             alignment: center;
-            spacing: 2px;
+            spacing: 4px;
             Text {
                 text: label;
-                color: active ? white : (has_source ? #dee2e6 : #495057);
-                font-weight: 700;
-                font-size: 14px;
+                color: active ? #fff : (has_source ? #eee : #666);
+                font-weight: 800;
+                font-size: 18px;
                 horizontal-alignment: center;
             }
 
-            if has_source: Rectangle {
+            Rectangle {
                 height: 4px;
-                width: 12px;
-                background: active ? white : #495057;
+                width: 20px;
+                background: has_source ? (active ? #fff : (is_pgm ? #ff453a : #32d74b)) : transparent;
                 border-radius: 2px;
-                x: (parent.width - self.width) / 2;
+                horizontal-stretch: 0;
             }
-        }
-
-        TouchArea {
-            clicked => {
-                clicked();
-            }
-        }
-    }
-}
-
-component ActionButton {
-    in property <string> text;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
-    callback clicked();
-    Rectangle {
-        background: primary ? (danger ? #ff3333 : #007aff) : #2a2d36;
-        border-radius: 6px;
-        height: 40px;
-        width: 140px;
-        Text {
-            text: text;
-            color: white;
-            font-weight: 700;
-            font-size: 14px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
         }
 
         TouchArea {
@@ -163,16 +103,57 @@ component ActionButton {
             }
             mouse-cursor: pointer;
         }
+    }
+}
 
-        animate background { duration: 100ms; }
+component ActionButton {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <length> btn_width: 100px;
+    callback clicked();
+    width: btn_width;
+    height: 32px;
+
+    Rectangle {
+        background: touch.pressed ? (primary ? (danger ? #ff3b30.darker(20%) : #007aff.darker(20%)) : #444) : (primary ? (danger ? #ff3b30 : #007aff) : #333);
+        border-radius: 4px;
+        Text {
+            text: text;
+            color: #fff;
+            font-weight: 700;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        touch := TouchArea {
+            clicked => {
+                clicked();
+            }
+            mouse-cursor: pointer;
+        }
+    }
+}
+
+export component ProgramWindow inherits Window {
+    title: "PROGRAM OUTPUT";
+    width: 1280px;
+    height: 720px;
+    in property <image> pgm_image;
+    Image {
+        source: pgm_image;
+        width: 100%;
+        height: 100%;
+        image-fit: contain;
     }
 }
 
 export component AppWindow inherits Window {
     title: "NDI SWITCHER PRO";
-    width: 1200px;
-    height: 850px;
-    background: #07080a;
+    width: 1100px;
+    height: 750px;
+    background: #000;
 
     in property <image> pvw_image;
     in property <image> pgm_image;
@@ -180,6 +161,10 @@ export component AppWindow inherits Window {
     in property <int> pvw_index: 1;
     in property <[string]> ndi_sources: [];
     in property <bool> dsk_active: false;
+
+    // Security & Networking
+    in-out property <string> ndi_group: "Public";
+    in-out property <string> nic_address: "Default";
 
     in property <[string]> cam_names: ["CAM 1", "CAM 2", "CAM 3", "CAM 4", "CAM 5", "CAM 6", "CAM 7", "CAM 8"];
     in property <[bool]> cam_active: [false, false, false, false, false, false, false, false];
@@ -192,73 +177,62 @@ export component AppWindow inherits Window {
     callback take();
     callback select_pgm(int);
     callback select_pvw(int);
-    callback refresh_sources();
+    callback refresh_sources(string);
     callback toggle_dsk();
     callback assign_source(string);
     callback toggle_output(string);
     callback toggle_external_pgm();
 
-    VerticalBox {
-        padding: 30px;
-        spacing: 30px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 16px;
 
-        // Top Section: Monitors (50/50 Split)
-        HorizontalBox {
-            height: 380px;
-            spacing: 25px;
-            
-            // Preview
-            Rectangle {
-                width: 50%;
-                Monitor {
-                    width: 100%;
-                    height: 100%;
-                    title: "PREVIEW";
-                    source_name: cam_names[pvw_index];
-                    frame: pvw_image;
-                    accent_color: #2ecc71;
-                    is_live: false;
-                }
+        // Monitors
+        HorizontalLayout {
+            spacing: 16px;
+            height: 400px;
+            Monitor {
+                title: "PREVIEW";
+                source_name: cam_names[pvw_index];
+                frame: pvw_image;
+                horizontal-stretch: 1;
             }
-            
-            // Program
-            Rectangle {
-                width: 50%;
-                Monitor {
-                    width: 100%;
-                    height: 100%;
-                    title: "PROGRAM";
-                    source_name: cam_names[pgm_index];
-                    frame: pgm_image;
-                    accent_color: #ff3333;
-                    is_live: true;
-                }
+
+            Monitor {
+                title: "PROGRAM";
+                source_name: cam_names[pgm_index];
+                frame: pgm_image;
+                is_live: true;
+                horizontal-stretch: 1;
             }
         }
 
-        // Middle Section: Busses & Sources
-        HorizontalBox {
-            spacing: 25px;
+        // Controls
+        HorizontalLayout {
+            spacing: 20px;
+            vertical-stretch: 1;
             
-            // Left Side: Switching Busses
-            VerticalBox {
-                spacing: 25px;
+            // Left: Busses
+            VerticalLayout {
+                spacing: 20px;
+                alignment: start;
+                horizontal-stretch: 1;
                 
-                // PGM Bus
-                VerticalBox {
+                // PGM
+                VerticalLayout {
                     spacing: 8px;
                     Text {
                         text: "PROGRAM BUS";
-                        color: #8e9196;
-                        font-size: 11px;
-                        font-weight: 700;
+                        color: #888;
+                        font-size: 12px;
+                        font-weight: 800;
                     }
 
-                    HorizontalBox {
+                    HorizontalLayout {
                         spacing: 12px;
                         alignment: start;
                         for i in 8: BusButton {
-                            label: "CAM " + (i + 1);
+                            label: i + 1;
                             active: pgm_index == i;
                             is_pgm: true;
                             has_source: cam_active[i];
@@ -269,21 +243,21 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // PVW Bus
-                VerticalBox {
+                // PVW
+                VerticalLayout {
                     spacing: 8px;
                     Text {
                         text: "PREVIEW BUS";
-                        color: #8e9196;
-                        font-size: 11px;
-                        font-weight: 700;
+                        color: #888;
+                        font-size: 12px;
+                        font-weight: 800;
                     }
 
-                    HorizontalBox {
+                    HorizontalLayout {
                         spacing: 12px;
                         alignment: start;
                         for i in 8: BusButton {
-                            label: "CAM " + (i + 1);
+                            label: i + 1;
                             active: pvw_index == i;
                             is_pgm: false;
                             has_source: cam_active[i];
@@ -295,157 +269,158 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // Right Side: Source Library
+            // Right: Sources
             Rectangle {
-                width: 320px;
-                background: #131418;
-                border-radius: 8px;
+                width: 300px;
+                background: #111;
+                border-radius: 6px;
                 border-width: 1px;
-                border-color: #2a2d36;
-                clip: true;
-                VerticalBox {
-                    padding: 15px;
-                    spacing: 15px;
-                    HorizontalBox {
+                border-color: #333;
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+                    HorizontalLayout {
                         alignment: space-between;
                         Text {
                             text: "NDI SOURCES";
                             color: #fff;
+                            font-size: 13px;
                             font-weight: 800;
                             vertical-alignment: center;
                         }
 
                         Button {
-                            text: "REFRESH";
+                            text: "Refresh";
+                            max-width: 70px;
                             clicked => {
-                                refresh_sources();
+                                refresh_sources(ndi_group);
                             }
                         }
                     }
 
+                    LineEdit {
+                        text <=> ndi_group;
+                        placeholder-text: "Group Name";
+                        height: 30px;
+                    }
+
                     Rectangle {
-                        background: #0a0a0d;
+                        background: #000;
+                        vertical-stretch: 1;
                         border-radius: 4px;
+                        border-width: 1px;
+                        border-color: #222;
+                        clip: true;
                         ListView {
                             for src in ndi_sources: Rectangle {
-                                height: 40px;
-                                background: #131418;
-                                // Bottom separator line
-                                Rectangle {
-                                    y: parent.height - 1px;
-                                    height: 1px;
-                                    background: #1e2026;
+                                height: 36px;
+                                background: touch-item.has-hover ? #222 : transparent;
+                                Text {
+                                    x: 10px;
+                                    width: parent.width - 20px;
+                                    height: 100%;
+                                    text: src;
+                                    color: #ffffff;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    overflow: elide;
                                 }
 
-                                HorizontalBox {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    Text {
-                                        text: src;
-                                        color: #dee2e6;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                }
-
-                                TouchArea {
+                                touch-item := TouchArea {
                                     clicked => {
                                         assign_source(src);
                                     }
                                 }
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: #222;
+                                    width: 100%;
+                                }
                             }
                         }
-                    }
-
-                    Text {
-                        text: "Tap source to assign to selected PVW CAM";
-                        color: #6c757d;
-                        font-size: 11px;
                     }
                 }
             }
         }
 
-        // Bottom Section: Transitions & Settings
-        HorizontalBox {
-            spacing: 40px;
-            alignment: space-between;
-            
-            // Output Config
-            HorizontalBox {
-                alignment: start;
-                spacing: 20px;
-                VerticalBox {
-                    alignment: center;
+        // Footer
+        Rectangle {
+            height: 60px;
+            background: #181818;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #2a2a2a;
+            HorizontalLayout {
+                padding: 12px;
+                alignment: space-between;
+                spacing: 10px;
+                
+                // Outputs Section
+                HorizontalLayout {
                     spacing: 8px;
+                    alignment: start;
                     Text {
-                        text: "STREAM OUTPUTS";
-                        color: #8e9196;
-                        font-size: 11px;
-                        font-weight: 700;
+                        text: "OUTPUTS:";
+                        color: #666;
+                        vertical-alignment: center;
+                        font-size: 10px;
+                        font-weight: 900;
                     }
 
-                    HorizontalBox {
-                        spacing: 10px;
-                        Button {
-                            text: "NDI";
-                            primary: output_ndi;
-                            clicked => {
-                                toggle_output("ndi");
-                            }
+                    ActionButton {
+                        text: "NDI";
+                        primary: output_ndi;
+                        clicked => {
+                            toggle_output("ndi");
                         }
+                        btn_width: 50px;
+                    }
 
-                        Button {
-                            text: "HDMI";
-                            primary: output_hdmi;
-                            clicked => {
-                                toggle_output("hdmi");
-                            }
+                    ActionButton {
+                        text: "HDMI";
+                        primary: output_hdmi;
+                        clicked => {
+                            toggle_output("hdmi");
                         }
+                        btn_width: 50px;
+                    }
 
-                        Button {
-                            text: "EXT PGM";
-                            primary: external_pgm_visible;
-                            clicked => {
-                                toggle_external_pgm();
-                            }
+                    ActionButton {
+                        text: "PROG MON";
+                        primary: external_pgm_visible;
+                        clicked => {
+                            toggle_external_pgm();
                         }
-                    }
-                }
-            }
-
-            // Central Switcher Controls
-            HorizontalBox {
-                spacing: 20px;
-                alignment: center;
-                ActionButton {
-                    text: "CUT";
-                    clicked => {
-                        cut();
+                        btn_width: 80px;
                     }
                 }
 
-                ActionButton {
-                    text: "AUTO / TAKE";
-                    primary: true;
-                    clicked => {
-                        take();
+                // Transition Section
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: center;
+                    ActionButton {
+                        text: "CUT";
+                        clicked => {
+                            cut();
+                        }
+                        btn_width: 70px;
+                    }
+
+                    ActionButton {
+                        text: "AUTO / TAKE";
+                        primary: true;
+                        clicked => {
+                            take();
+                        }
+                        btn_width: 110px;
                     }
                 }
-            }
 
-            // Overlays / DSK
-            VerticalBox {
-                alignment: center;
-                spacing: 8px;
-                Text {
-                    text: "DOWNSTREAM KEYER";
-                    color: #8e9196;
-                    font-size: 11px;
-                    font-weight: 700;
-                    horizontal-alignment: right;
-                }
-
+                // DSK Section
                 ActionButton {
                     text: dsk_active ? "DSK ACTIVE" : "DSK OFF";
                     primary: dsk_active;
@@ -453,6 +428,7 @@ export component AppWindow inherits Window {
                     clicked => {
                         toggle_dsk();
                     }
+                    btn_width: 90px;
                 }
             }
         }
