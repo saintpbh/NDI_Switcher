@@ -43,8 +43,31 @@ impl VideoFrame {
                 rgba
             }
             PixelFormat::Uyvy => {
-                // Placeholder for UYVY to RGBA (important for DeckLink)
-                vec![0; (self.width * self.height * 4) as usize]
+                let mut rgba = Vec::with_capacity((self.width * self.height * 4) as usize);
+                for chunk in self.data.chunks_exact(4) {
+                    // UYVY: [U0, Y0, V0, Y1]
+                    let u = chunk[0] as f32 - 128.0;
+                    let y0 = chunk[1] as f32;
+                    let v = chunk[2] as f32 - 128.0;
+                    let y1 = chunk[3] as f32;
+
+                    let r_off = 1.402 * v;
+                    let g_off = -0.344136 * u - 0.714136 * v;
+                    let b_off = 1.772 * u;
+
+                    // Pixel 0
+                    rgba.push((y0 + r_off).clamp(0.0, 255.0) as u8);
+                    rgba.push((y0 + g_off).clamp(0.0, 255.0) as u8);
+                    rgba.push((y0 + b_off).clamp(0.0, 255.0) as u8);
+                    rgba.push(255);
+
+                    // Pixel 1
+                    rgba.push((y1 + r_off).clamp(0.0, 255.0) as u8);
+                    rgba.push((y1 + g_off).clamp(0.0, 255.0) as u8);
+                    rgba.push((y1 + b_off).clamp(0.0, 255.0) as u8);
+                    rgba.push(255);
+                }
+                rgba
             }
         }
     }

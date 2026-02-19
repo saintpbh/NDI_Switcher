@@ -103,9 +103,9 @@ impl NdiReceiver {
 
             let mut recv_create: NDIlib_recv_create_v3_t = std::mem::zeroed();
             recv_create.source_to_connect_to = source;
-            recv_create.color_format = NDIlib_recv_color_format_e_NDIlib_recv_color_format_RGBX_RGBA;
+            recv_create.color_format = NDIlib_recv_color_format_e_NDIlib_recv_color_format_fastest;
             recv_create.bandwidth = NDIlib_recv_bandwidth_e_NDIlib_recv_bandwidth_highest;
-            recv_create.allow_video_fields = false;
+            recv_create.allow_video_fields = true; 
 
             let recv = NDIlib_recv_create_v3(&recv_create);
             if recv.is_null() {
@@ -133,8 +133,16 @@ impl NdiReceiver {
             if frame_type == NDIlib_frame_type_e_NDIlib_frame_type_video {
                 let width = video_frame.xres as usize;
                 let height = video_frame.yres as usize;
+                let fourcc = video_frame.FourCC;
+                let (format, pixel_bpp) = match fourcc {
+                    NDIlib_FourCC_video_type_e_NDIlib_FourCC_type_UYVY => (crate::core::frame::PixelFormat::Uyvy, 2),
+                    NDIlib_FourCC_video_type_e_NDIlib_FourCC_type_BGRA |
+                    NDIlib_FourCC_video_type_e_NDIlib_FourCC_type_BGRX => (crate::core::frame::PixelFormat::Bgra, 4),
+                    _ => (crate::core::frame::PixelFormat::Rgba, 4),
+                };
+
                 let src_stride = video_frame.__bindgen_anon_1.line_stride_in_bytes as usize;
-                let dst_stride = width * 4;
+                let dst_stride = width * pixel_bpp;
                 
                 let mut data = vec![0u8; height * dst_stride];
                 let src_ptr = video_frame.p_data;
@@ -150,7 +158,7 @@ impl NdiReceiver {
                 Some(crate::core::frame::VideoFrame {
                     width: width as u32,
                     height: height as u32,
-                    format: crate::core::frame::PixelFormat::Rgba,
+                    format,
                     data,
                 })
             } else if frame_type == NDIlib_frame_type_e_NDIlib_frame_type_audio {

@@ -11,6 +11,10 @@ use std::sync::Arc;
 async fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     
+    // Initialize GPU Context
+    let gpu_ctx = Arc::new(core::gpu_context::GpuContext::new().await.expect("Failed to initialize GPU context"));
+    let gpu_compositor = Arc::new(core::gpu_compositor::GpuCompositor::new(gpu_ctx.clone(), 1920, 1080));
+
     // Resource Monitoring Setup
     let mut sys = sysinfo::System::new_all();
     let mut networks = sysinfo::Networks::new_with_refreshed_list();
@@ -51,12 +55,17 @@ async fn main() -> Result<(), slint::PlatformError> {
     let pgm_window = ProgramWindow::new()?;
     pgm_window.show()?;
 
-    // Bank of 8 Cameras using Async Receivers
     let cameras = std::rc::Rc::new(std::cell::RefCell::new((0..8).map(|_| None::<inputs::ndi::AsyncNdiReceiver>).collect::<Vec<_>>()));
     let cam_names = std::rc::Rc::new(std::cell::RefCell::new(vec!["NO SOURCE".to_string(); 8]));
 
     let compositor = std::rc::Rc::new(std::cell::RefCell::new(core::compositor::Compositor::new()));
-    let ndi_sender = std::rc::Rc::new(std::cell::RefCell::new(outputs::ndi::NdiSender::new("NDI Switcher PGM")));
+    let ndi_sender_opt = outputs::ndi::NdiSender::new("NDI Switcher PGM");
+    if ndi_sender_opt.is_none() {
+        println!("CRITICAL: Failed to initialize NDI Sender!");
+    } else {
+        println!("NDI Sender initialized successfully: 'NDI Switcher PGM'");
+    }
+    let ndi_sender = std::rc::Rc::new(std::cell::RefCell::new(ndi_sender_opt));
 
     // Black frame fallback
     let black_frame = Arc::new(core::frame::VideoFrame::new_black(1920, 1080, core::frame::PixelFormat::Rgba));
@@ -122,7 +131,11 @@ async fn main() -> Result<(), slint::PlatformError> {
         move |output_type| {
             if let Some(ui) = ui_handle.upgrade() {
                 match output_type.as_str() {
-                    "ndi" => ui.set_output_ndi(!ui.get_output_ndi()),
+                    "ndi" => {
+                        let active = !ui.get_output_ndi();
+                        ui.set_output_ndi(active);
+                        println!("NDI Output toggled: {}", active);
+                    },
                     "hdmi" => ui.set_output_hdmi(!ui.get_output_hdmi()),
                     "decklink" => ui.set_output_decklink(!ui.get_output_decklink()),
                     _ => {}
@@ -216,13 +229,14 @@ async fn main() -> Result<(), slint::PlatformError> {
 
     // Main composition loop
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), { // 60 FPS for smoother UI
+    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), {
         let ui_handle = ui.as_weak();
         let out_handle = pgm_window.as_weak();
         let cameras_rc = cameras.clone();
         let comp_rc = compositor.clone();
         let ndi_send_rc = ndi_sender.clone();
         let black_frame = black_frame.clone();
+        let gpu_comp = gpu_compositor.clone();
         
         move || {
             if let Some(ui) = ui_handle.upgrade() {
@@ -239,19 +253,34 @@ async fn main() -> Result<(), slint::PlatformError> {
                     (pgm, pvw)
                 };
 
-                // Compose using Arcs (Zero copy if no overlay)
-                comp.compose(pgm_frame, pvw_frame);
+                // GPU Composition (Fast!)
+                // If overlay is active, we include it in the stack
+                let mut pgm_stack = vec![pgm_frame.clone()];
+                let mut pvw_stack = vec![pvw_frame.clone()];
+                
+                if let Some(ref overlay) = comp.overlay_frame {
+                    pgm_stack.push(overlay.clone());
+                    pvw_stack.push(overlay.clone());
+                }
 
-                // Update Display (Slint still needs a copy here, but we've avoided many earlier ones)
+                let pgm_data = gpu_comp.compose(&pgm_stack);
+                let pvw_data = gpu_comp.compose(&pvw_stack);
+
+                // Update UI Display
                 let pvw_img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-                    &comp.pvw_frame.data, comp.pvw_frame.width, comp.pvw_frame.height
+                    &pvw_data, 1920, 1080
                 ));
                 ui.set_pvw_image(pvw_img);
 
                 let slint_pgm = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
-                    &comp.pgm_frame.data, comp.pgm_frame.width, comp.pgm_frame.height
+                    &pgm_data, 1920, 1080
                 ));
                 ui.set_pgm_image(slint_pgm.clone());
+
+                // Sync the internal CPU compositor state for NDI sender (which still expects it for now)
+                comp.pgm_frame = Arc::new(core::frame::VideoFrame {
+                    width: 1920, height: 1080, format: core::frame::PixelFormat::Rgba, data: pgm_data
+                });
 
                 // External window & NDI Output
                 if ui.get_output_hdmi() && ui.get_external_pgm_visible() {
@@ -260,7 +289,17 @@ async fn main() -> Result<(), slint::PlatformError> {
                 
                 if ui.get_output_ndi() {
                     let sender_lock = ndi_send_rc.borrow();
-                    if let Some(ref sender) = *sender_lock { sender.send_frame(&comp.pgm_frame); }
+                    if let Some(ref sender) = *sender_lock { 
+                        sender.send_frame(&comp.pgm_frame); 
+                    } else {
+                        // Attempt to re-initialize if it failed earlier
+                        drop(sender_lock);
+                        let mut sender_lock = ndi_send_rc.borrow_mut();
+                        if sender_lock.is_none() {
+                            *sender_lock = outputs::ndi::NdiSender::new("NDI Switcher PGM");
+                            if sender_lock.is_some() { println!("NDI Sender re-initialized successfully."); }
+                        }
+                    }
                 }
             }
         }

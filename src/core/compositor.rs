@@ -24,9 +24,29 @@ impl Compositor {
             self.pgm_frame = base_pgm;
             self.pvw_frame = base_pvw;
         } else {
-            // If overlay is active, we must clone the data to blend
-            let mut pgm = (*base_pgm).clone();
-            let mut pvw = (*base_pvw).clone();
+            // When an overlay is active, we need to blend. 
+            // Blending currently requires RGBA destination.
+            let mut pgm = if matches!(base_pgm.format, PixelFormat::Rgba) {
+                (*base_pgm).clone()
+            } else {
+                VideoFrame {
+                    width: base_pgm.width,
+                    height: base_pgm.height,
+                    format: PixelFormat::Rgba,
+                    data: base_pgm.to_rgba8(),
+                }
+            };
+
+            let mut pvw = if matches!(base_pvw.format, PixelFormat::Rgba) {
+                (*base_pvw).clone()
+            } else {
+                VideoFrame {
+                    width: base_pvw.width,
+                    height: base_pvw.height,
+                    format: PixelFormat::Rgba,
+                    data: base_pvw.to_rgba8(),
+                }
+            };
             
             if let Some(ref overlay) = self.overlay_frame {
                 pgm.blend_overlay(overlay);
