@@ -136,6 +136,41 @@ component ActionButton {
     }
 }
 
+component StatBox {
+    in property <string> label;
+    in property <float> value;
+    width: 72px;
+    height: 38px;
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #111;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: #222;
+        VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 2px;
+            alignment: center;
+            Text {
+                text: label;
+                color: #888;
+                font-size: 9px;
+                font-weight: 800;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: Math.round(value) + "%";
+                color: value >= 80 ? #ff453a : #32d74b;
+                font-size: 13px;
+                font-weight: 900;
+                horizontal-alignment: center;
+            }
+        }
+    }
+}
+
 export component ProgramWindow inherits Window {
     title: "PROGRAM OUTPUT";
     width: 1280px;
@@ -172,6 +207,12 @@ export component AppWindow inherits Window {
     in property <bool> output_hdmi: true;
     in property <bool> output_decklink: false;
     in property <bool> external_pgm_visible: true;
+    
+    // Resource Monitor Properties
+    in property <float> cpu_load: 0;
+    in property <float> gpu_load: 0;
+    in property <float> ram_load: 0;
+    in property <float> net_load: 0;
 
     callback cut();
     callback take();
@@ -186,6 +227,42 @@ export component AppWindow inherits Window {
     VerticalLayout {
         padding: 16px;
         spacing: 16px;
+
+        // Header: Title & Resource Monitor
+        HorizontalLayout {
+            alignment: space-between;
+            vertical-stretch: 0;
+            Text {
+                text: "NDI SWITCHER PRO";
+                color: #fff;
+                font-size: 20px;
+                font-weight: 900;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                StatBox {
+                    label: "CPU";
+                    value: cpu_load;
+                }
+
+                StatBox {
+                    label: "GPU";
+                    value: gpu_load;
+                }
+
+                StatBox {
+                    label: "RAM";
+                    value: ram_load;
+                }
+
+                StatBox {
+                    label: "NET";
+                    value: net_load;
+                }
+            }
+        }
 
         // Monitors
         HorizontalLayout {

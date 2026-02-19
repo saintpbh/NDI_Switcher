@@ -10,6 +10,44 @@ use std::sync::Arc;
 #[tokio::main]
 async fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
+    
+    // Resource Monitoring Setup
+    let mut sys = sysinfo::System::new_all();
+    let mut networks = sysinfo::Networks::new_with_refreshed_list();
+    let stats_timer = slint::Timer::default();
+    stats_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(1000), {
+        let ui_handle = ui.as_weak();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                sys.refresh_cpu_all();
+                sys.refresh_memory();
+                networks.refresh(true);
+
+                // CPU
+                ui.set_cpu_load(sys.global_cpu_usage());
+
+                // RAM
+                let total_mem = sys.total_memory();
+                let used_mem = sys.used_memory();
+                ui.set_ram_load((used_mem as f32 / total_mem as f32) * 100.0);
+
+                // Network (Approximation based on current traffic vs 1Gbps)
+                let mut total_rx = 0;
+                let mut total_tx = 0;
+                for (_name, data) in &networks {
+                    total_rx += data.received();
+                    total_tx += data.transmitted();
+                }
+                let total_bps = (total_rx + total_tx) * 8;
+                let net_load = (total_bps as f32 / 1_000_000_000.0) * 100.0;
+                ui.set_net_load(net_load.min(100.0));
+                
+                // GPU (Placeholder for macOS as it lacks simple API for % usage)
+                ui.set_gpu_load(0.0);
+            }
+        }
+    });
+
     let pgm_window = ProgramWindow::new()?;
     pgm_window.show()?;
 
