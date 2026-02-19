@@ -1,5 +1,4 @@
 use crate::inputs::ndi_ffi::*;
-use std::ptr;
 use std::ffi::CStr;
 
 #[derive(Clone)]
@@ -87,19 +86,27 @@ impl NdiReceiver {
             );
 
             if frame_type == NDIlib_frame_type_e_NDIlib_frame_type_video {
-                let width = video_frame.xres as u32;
-                let height = video_frame.yres as u32;
-                let data_ptr = video_frame.p_data;
-                let data_size = (width * height * 4) as usize;
+                let width = video_frame.xres as usize;
+                let height = video_frame.yres as usize;
+                let src_stride = video_frame.__bindgen_anon_1.line_stride_in_bytes as usize;
+                let dst_stride = width * 4;
                 
-                // Copy 1: From NDI native to Rust Vec
-                let data = std::slice::from_raw_parts(data_ptr, data_size).to_vec();
+                let mut data = vec![0u8; height * dst_stride];
+                let src_ptr = video_frame.p_data;
+
+                // Copy line by line to handle stride/pitch correctly (Fixes skewed images)
+                for y in 0..height {
+                    let src_line_ptr = src_ptr.add(y * src_stride);
+                    let dst_line_ptr = &mut data[y * dst_stride..(y + 1) * dst_stride];
+                    
+                    std::ptr::copy_nonoverlapping(src_line_ptr, dst_line_ptr.as_mut_ptr(), dst_stride);
+                }
                 
                 NDIlib_recv_free_video_v2(self.recv, &video_frame);
                 
                 Some(crate::core::frame::VideoFrame {
-                    width,
-                    height,
+                    width: width as u32,
+                    height: height as u32,
                     format: crate::core::frame::PixelFormat::Rgba,
                     data,
                 })
