@@ -8,17 +8,21 @@ use wgpu::util::DeviceExt;
 pub struct LayerUniform {
     pub pos: [f32; 2],
     pub scale: [f32; 2],
+    pub crop: [f32; 4], // Left, Top, Right, Bottom (0.0 to 1.0)
+    pub zoom: f32,
     pub opacity: f32,
-    pub _padding: [f32; 3],
+    pub _padding: [f32; 2],
 }
 
 impl Default for LayerUniform {
     fn default() -> Self {
         Self {
-            pos: [-1.0, 1.0], // Top-left NDC
+            pos: [0.0, 0.0], // Center
             scale: [2.0, 2.0], // Full screen NDC
+            crop: [0.0; 4],
+            zoom: 1.0,
             opacity: 1.0,
-            _padding: [0.0; 3],
+            _padding: [0.0; 2],
         }
     }
 }

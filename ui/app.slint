@@ -334,10 +334,15 @@ component MultiLayerManager {
     in property <[string]> cam_list;
     in property <[string]> built_in_list;
     in-out property <string> source_name;
-    in-out property <float> pos_x: -1.0;
-    in-out property <float> pos_y: 1.0;
+    in-out property <float> pos_x: 0.0;
+    in-out property <float> pos_y: 0.0;
     in-out property <float> scale_x: 2.0;
     in-out property <float> scale_y: 2.0;
+    in-out property <float> zoom: 1.0;
+    in-out property <float> crop_left: 0.0;
+    in-out property <float> crop_top: 0.0;
+    in-out property <float> crop_right: 0.0;
+    in-out property <float> crop_bottom: 0.0;
     in-out property <float> layer_opacity: 1.0;
     in-out property <int> flow_step: 0; // 0=Layout, 1=Sources, 2=Transform
     in-out property <int> source_tab: 0; // 0=NDI, 1=CAMS, 2=BUILT-IN
@@ -353,8 +358,8 @@ component MultiLayerManager {
     // Callback for Step 2 (Logical Mapping)
     callback assign_cam_to_slot(int, int, int); // mlp_idx, slot_id, cam_id
     callback close();
-    callback apply(string, float, float, float, float, float);
-    callback live_update(int, string, float, float, float, float, float); // slot_id, src, px, py, sx, sy, op
+    callback apply(string, float, float, float, float, float, float, float, float, float, float);
+    callback live_update(int, string, float, float, float, float, float, float, float, float, float, float); // slot_id, src, px, py, sx, sy, zm, cl, ct, cr, cb, op
     callback apply_preset(int);
 
     Rectangle {
@@ -411,10 +416,10 @@ component MultiLayerManager {
                 VerticalLayout {
                     spacing: 8px;
                     for id in [0, 1, 2, 3, 4]: Rectangle {
-                        height: 32px;
+                        visible: slots_active[id];
+                        height: self.visible ? 32px : 0px;
                         background: selected_slot_id == id ? #3a3a3c : (sla.has-hover ? #2c2c2e : transparent);
                         border-radius: 4px;
-                        opacity: slots_active[id] ? 1.0 : 0.3;
                         Text {
                             text: "Slot " + (id + 1);
                             color: #fff;
@@ -424,7 +429,6 @@ component MultiLayerManager {
                         }
 
                         sla := TouchArea {
-                            enabled: slots_active[id];
                             clicked => {
                                 selected_slot_id = id;
                                 select_slot(active_mlp_idx, id);
@@ -616,7 +620,7 @@ component MultiLayerManager {
                                     clicked => {
                                         source_name = "CAM " + (i + 1);
                                         root.assign_cam_to_slot(active_mlp_idx, selected_slot_id, i + 1);
-                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
                                     }
                                 }
                             }
@@ -630,7 +634,7 @@ component MultiLayerManager {
                                     clicked => {
                                         source_name = "CAM " + (i + 5);
                                         root.assign_cam_to_slot(active_mlp_idx, selected_slot_id, i + 5);
-                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
                                     }
                                 }
                             }
@@ -650,7 +654,7 @@ component MultiLayerManager {
                                 sta := TouchArea {
                                     clicked => {
                                         source_name = src;
-                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
                                     }
                                 }
                             }
@@ -658,44 +662,43 @@ component MultiLayerManager {
                     }
                 }
 
-                // Preview Image with Guide Lines (Step 1)
+                // Preview Image with Guide Lines
                 Rectangle {
                     width: 480px;
                     height: 270px;
                     clip: true;
+                    background: #000;
                     Image {
                         width: 100%;
                         height: 100%;
                         source: pvw_image;
                     }
                     
-                    // Dynamic Layout Guide Lines (All active slots)
+                    // Dynamic Layout Guide Lines (Center-based)
                     for act_id in [0, 1, 2, 3, 4]: Rectangle {
                         visible: slots_active[act_id] && (selected_slot_id == act_id);
-                        border-width: selected_slot_id == act_id ? 2px : 1px;
-                        border-color: selected_slot_id == act_id ? #00FF00 : #00FF0060;
-                        background: selected_slot_id == act_id ? #00FF0022 : transparent;
+                        border-width: 2px;
+                        border-color: #00FF00;
+                        background: #00FF0022;
                         
-                        // These would ideally come from the MLP state, but for the guide we'll need to approximate or pass more data.
-                        // For now we just show the SELECTED one accurately, andOthers as "active areas"
-                        // TO DO: Pass full MLP slot settings to Manager for accurate Multi-Guide
-                        x: (pos_x + 1.0) / 2.0 * parent.width;
-                        y: (1.0 - pos_y) / 2.0 * parent.height;
-                        width: scale_x / 2.0 * parent.width;
-                        height: scale_y / 2.0 * parent.height;
+                        // Normalized coordinates to Pixel coordinates logic
+                        x: ((pos_x - 0.5 * scale_x * zoom) + 1.0) / 2.0 * parent.width;
+                        y: (1.0 - (pos_y + 0.5 * scale_y * zoom)) / 2.0 * parent.height;
+                        width: (scale_x * zoom) / 2.0 * parent.width;
+                        height: (scale_y * zoom) / 2.0 * parent.height;
                         Text {
                             text: "SLOT " + (act_id + 1);
                             color: #00FF00;
+                            padding: 5px;
                             font-size: 10px;
                             font-weight: 800;
-                            x: 5px;
-                            y: 5px;
                         }
                     }
                 }
 
                 if flow_step == 2: VerticalLayout {
                     spacing: 8px;
+                    vertical-stretch: 1;
                     Text {
                         text: "STEP 3: FINE TUNE SLOT " + (selected_slot_id + 1);
                         color: #0a84ff;
@@ -703,162 +706,348 @@ component MultiLayerManager {
                         font-weight: 800;
                     }
 
-                    // Transform Sliders
-                    VerticalLayout {
-                        spacing: 8px;
-                        HorizontalLayout {
-                            spacing: 12px;
-                            Text {
-                                text: "POS X";
-                                color: #fff;
-                                width: 50px;
-                                vertical-alignment: center;
-                            }
+                    Flickable {
+                        viewport-height: 480px;
+                        VerticalLayout {
+                            spacing: 8px;
+                            padding-right: 12px;
+                            
+                            // Transform Controls
+                            VerticalLayout {
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "POS X";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
 
-                            Slider {
-                                value <=> pos_x;
-                                minimum: -1.0;
-                                maximum: 1.0;
-                                changed => {
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    Slider {
+                                        value <=> pos_x;
+                                        minimum: -1.0;
+                                        maximum: 1.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(pos_x * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            pos_x = 0.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "POS Y";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Slider {
+                                        value <=> pos_y;
+                                        minimum: -1.0;
+                                        maximum: 1.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(pos_y * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            pos_y = 0.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "WIDTH";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Slider {
+                                        value <=> scale_x;
+                                        minimum: 0.1;
+                                        maximum: 2.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(scale_x * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            scale_x = 2.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "HEIGHT";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Slider {
+                                        value <=> scale_y;
+                                        minimum: 0.1;
+                                        maximum: 2.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(scale_y * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            scale_y = 2.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "ZOOM";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Slider {
+                                        value <=> zoom;
+                                        minimum: 0.1;
+                                        maximum: 2.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(zoom * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            zoom = 1.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
                                 }
                             }
 
-                            Text {
-                                text: round(pos_x * 100) / 100;
-                                color: #fff;
-                                width: 40px;
-                                horizontal-alignment: right;
-                            }
+                            // Crop Controls
+                            VerticalLayout {
+                                spacing: 4px;
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "CROP L";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
 
-                            ActionButton {
-                                text: "↺";
-                                btn_width: 25px;
-                                clicked => {
-                                    pos_x = 0.0;
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    Slider {
+                                        value <=> crop_left;
+                                        minimum: 0.0;
+                                        maximum: 1.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(crop_left * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            crop_left = 0.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
                                 }
-                            }
-                        }
 
-                        HorizontalLayout {
-                            spacing: 12px;
-                            Text {
-                                text: "POS Y";
-                                color: #fff;
-                                width: 50px;
-                                vertical-alignment: center;
-                            }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "CROP T";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
 
-                            Slider {
-                                value <=> pos_y;
-                                minimum: -1.0;
-                                maximum: 1.0;
-                                changed => {
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    Slider {
+                                        value <=> crop_top;
+                                        minimum: 0.0;
+                                        maximum: 1.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(crop_top * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            crop_top = 0.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
                                 }
-                            }
 
-                            Text {
-                                text: round(pos_y * 100) / 100;
-                                color: #fff;
-                                width: 40px;
-                                horizontal-alignment: right;
-                            }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "CROP R";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
 
-                            ActionButton {
-                                text: "↺";
-                                btn_width: 25px;
-                                clicked => {
-                                    pos_y = 0.0;
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    Slider {
+                                        value <=> crop_right;
+                                        minimum: 0.0;
+                                        maximum: 1.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
+
+                                    Text {
+                                        text: round(crop_right * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
+
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            crop_right = 0.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
                                 }
-                            }
-                        }
 
-                        HorizontalLayout {
-                            spacing: 12px;
-                            Text {
-                                text: "WIDTH";
-                                color: #fff;
-                                width: 50px;
-                                vertical-alignment: center;
-                            }
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Text {
+                                        text: "CROP B";
+                                        color: #fff;
+                                        width: 50px;
+                                        vertical-alignment: center;
+                                    }
 
-                            Slider {
-                                value <=> scale_x;
-                                minimum: 0.1;
-                                maximum: 2.0;
-                                changed => {
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
-                                }
-                            }
+                                    Slider {
+                                        value <=> crop_bottom;
+                                        minimum: 0.0;
+                                        maximum: 1.0;
+                                        changed => {
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
 
-                            Text {
-                                text: round(scale_x * 100) / 100;
-                                color: #fff;
-                                width: 40px;
-                                horizontal-alignment: right;
-                            }
+                                    Text {
+                                        text: round(crop_bottom * 100) / 100;
+                                        color: #fff;
+                                        width: 40px;
+                                        horizontal-alignment: right;
+                                    }
 
-                            ActionButton {
-                                text: "↺";
-                                btn_width: 25px;
-                                clicked => {
-                                    scale_x = 2.0;
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 12px;
-                            Text {
-                                text: "HEIGHT";
-                                color: #fff;
-                                width: 50px;
-                                vertical-alignment: center;
-                            }
-
-                            Slider {
-                                value <=> scale_y;
-                                minimum: 0.1;
-                                maximum: 2.0;
-                                changed => {
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
-                                }
-                            }
-
-                            Text {
-                                text: round(scale_y * 100) / 100;
-                                color: #fff;
-                                width: 40px;
-                                horizontal-alignment: right;
-                            }
-
-                            ActionButton {
-                                text: "↺";
-                                btn_width: 25px;
-                                clicked => {
-                                    scale_y = 2.0;
-                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    ActionButton {
+                                        text: "↺";
+                                        btn_width: 25px;
+                                        clicked => {
+                                            crop_bottom = 0.0;
+                                            live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+            }
 
-                Rectangle {
-                    vertical-stretch: 1;
-                }
-
+            VerticalLayout {
+                spacing: 8px;
                 ActionButton {
                     text: "APPLY SETTINGS";
                     primary: true;
                     height: 40px;
                     width: 100%;
                     clicked => {
-                        apply(source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                        apply(source_name, pos_x, pos_y, scale_x, scale_y, zoom, crop_left, crop_top, crop_right, crop_bottom, layer_opacity);
                     }
                 }
             }
@@ -876,6 +1065,7 @@ export component AppWindow inherits Window {
     callback assign_cam_to_slot(int, int, int); // mlp_idx, slot_id, cam_id
     in property <image> pvw_image;
     in property <image> pgm_image;
+    in property <image> mlp_preview_image;
     in property <int> pgm_index: 0;
     in property <int> pvw_index: 1;
     in property <[string]> ndi_sources: [];
@@ -902,10 +1092,15 @@ export component AppWindow inherits Window {
     in-out property <bool> show_layer_settings: false;
     in-out property <string> layer_settings_title: "USK 1 SETTINGS";
     in-out property <string> layer_settings_source: "";
-    in-out property <float> layer_settings_pos_x: -1.0;
-    in-out property <float> layer_settings_pos_y: 1.0;
+    in-out property <float> layer_settings_pos_x: 0.0;
+    in-out property <float> layer_settings_pos_y: 0.0;
     in-out property <float> layer_settings_scale_x: 2.0;
     in-out property <float> layer_settings_scale_y: 2.0;
+    in-out property <float> layer_settings_zoom: 1.0;
+    in-out property <float> layer_settings_crop_left: 0.0;
+    in-out property <float> layer_settings_crop_top: 0.0;
+    in-out property <float> layer_settings_crop_right: 0.0;
+    in-out property <float> layer_settings_crop_bottom: 0.0;
     in-out property <float> layer_settings_opacity: 1.0;
     in-out property <int> layer_settings_target_id: 0; // 0=USK1, 1=USK2, 2=MLP1, etc.
     
@@ -942,8 +1137,8 @@ export component AppWindow inherits Window {
     callback assign_source(string, int);
     callback toggle_output(string);
     callback toggle_external_pgm();
-    callback apply_layer_settings(int, int, string, float, float, float, float, float); // target_id, slot_id, src, px, py, sx, sy, op
-    callback live_update(int, int, string, float, float, float, float, float); // target_id, slot_id, src, px, py, sx, sy, op
+    callback apply_layer_settings(int, int, string, float, float, float, float, float, float, float, float, float, float); // target_id, slot_id, src, px, py, sx, sy, zm, cl, ct, cr, cb, op
+    callback live_update(int, int, string, float, float, float, float, float, float, float, float, float, float); // target_id, slot_id, src, px, py, sx, sy, zm, cl, ct, cr, cb, op
     callback select_slot(int, int); // target_id, slot_id
     callback open_layer_settings(target_id: int); // name, pos_x, pos_y, scale_y, opacity
     callback toggle_layer_on_air(int, bool); // id, is_pgm
@@ -1364,44 +1559,47 @@ export component AppWindow inherits Window {
             }
         }
 
-        MultiLayerManager {
+        if show_layer_settings: MultiLayerManager {
             z: 100;
-            visible: show_layer_settings;
-            pvw_image: pvw_image;
+            title: layer_settings_title;
+            pvw_image: mlp_preview_image;
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             ndi_list: ndi_sources;
-            cam_list: local_cameras;
+            cam_list: cam_names;
             built_in_list: builtin_cameras;
             source_name <=> layer_settings_source;
             pos_x <=> layer_settings_pos_x;
             pos_y <=> layer_settings_pos_y;
             scale_x <=> layer_settings_scale_x;
             scale_y <=> layer_settings_scale_y;
+            zoom <=> layer_settings_zoom;
+            crop_left <=> layer_settings_crop_left;
+            crop_top <=> layer_settings_crop_top;
+            crop_right <=> layer_settings_crop_right;
+            crop_bottom <=> layer_settings_crop_bottom;
             layer_opacity <=> layer_settings_opacity;
-            active_mlp_idx: layer_settings_target_id; // Use target_id for active_mlp_idx
-            slots_active: (layer_settings_target_id == 0) ? usk1_active_slots : (layer_settings_target_id == 1) ? usk2_active_slots : (layer_settings_target_id == 2) ? mlp1_active_slots : (layer_settings_target_id == 3) ? mlp2_active_slots : mlp3_active_slots;
+            active_mlp_idx: 0; // Default or sync with target_id
+            selected_slot_id: 0;
+            
+            // Map the binary slot visibility from AppWindow properties
+            slots_active: layer_settings_target_id == 0 ? usk1_active_slots : layer_settings_target_id == 1 ? usk2_active_slots : layer_settings_target_id == 2 ? mlp1_active_slots : layer_settings_target_id == 3 ? mlp2_active_slots : mlp3_active_slots;
 
-            select_mlp(id) => {
-                open_layer_settings(id);
-            }
-            select_slot(t_id, s_id) => {
-                select_slot(t_id, s_id);
-            }
-            apply(src, px, py, sx, sy, op) => {
-                apply_layer_settings(layer_settings_target_id, self.selected_slot_id, src, px, py, sx, sy, op);
-            }
-            live_update(s_id, src, px, py, sx, sy, op) => {
-                live_update(layer_settings_target_id, s_id, src, px, py, sx, sy, op);
-            }
-            apply_preset(id) => {
-                apply_preset(id);
-            }
-            assign_cam_to_slot(m_id, s_id, c_id) => {
-                root.assign_cam_to_slot(m_id, s_id, c_id);
-            }
             close => {
                 show_layer_settings = false;
+            }
+            apply => {
+                apply_layer_settings(layer_settings_target_id, self.selected_slot_id, self.source_name, self.pos_x, self.pos_y, self.scale_x, self.scale_y, self.zoom, self.crop_left, self.crop_top, self.crop_right, self.crop_bottom, self.layer_opacity);
+                show_layer_settings = false;
+            }
+            live_update(sid, src, px, py, sx, sy, zm, cl, ct, cr, cb, op) => {
+                root.live_update(layer_settings_target_id, sid, src, px, py, sx, sy, zm, cl, ct, cr, cb, op);
+            }
+            apply_preset(pid) => {
+                root.apply_preset(pid);
+            }
+            select_slot(mid, sid) => {
+                root.select_slot(layer_settings_target_id, sid);
             }
         }
     }

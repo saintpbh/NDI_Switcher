@@ -77,7 +77,14 @@ async fn main() -> Result<(), slint::PlatformError> {
             preset_id: 0, 
             slots: (0..5).map(|i| LayerState { 
                 source_name: format!("CAM {}", i + 1), 
-                settings: LayerUniform { pos: [-1.0, 1.0], scale: [2.0, 2.0], opacity: 1.0, _padding: [0.0; 3] }, 
+                settings: LayerUniform { 
+                    pos: [0.0, 0.0], 
+                    scale: [2.0, 2.0], 
+                    crop: [0.0; 4], 
+                    zoom: 1.0, 
+                    opacity: 1.0, 
+                    _padding: [0.0; 2] 
+                }, 
                 active: true 
             }).collect() 
         }; 3
@@ -87,7 +94,18 @@ async fn main() -> Result<(), slint::PlatformError> {
     
     // Global Layers (for main bus overlays)
     let global_layers_state = std::rc::Rc::new(std::cell::RefCell::new(vec![
-        LayerState { source_name: "".into(), settings: LayerUniform { pos: [-1.0, 1.0], scale: [2.0, 2.0], opacity: 1.0, _padding: [0.0; 3] }, active: false }; 5
+        LayerState { 
+            source_name: "".into(), 
+            settings: LayerUniform { 
+                pos: [0.0, 0.0], 
+                scale: [2.0, 2.0], 
+                crop: [0.0; 4], 
+                zoom: 1.0, 
+                opacity: 1.0, 
+                _padding: [0.0; 2] 
+            }, 
+            active: false 
+        }; 5
     ]));
 
     let cameras = std::rc::Rc::new(std::cell::RefCell::new((0..8).map(|_| None::<inputs::ndi::AsyncNdiReceiver>).collect::<Vec<_>>()));
@@ -147,7 +165,9 @@ async fn main() -> Result<(), slint::PlatformError> {
         }
     }
     
-    builtin_cams.push(slint::SharedString::from("Multi-Layer"));
+    builtin_cams.push(slint::SharedString::from("MLP 1"));
+    builtin_cams.push(slint::SharedString::from("MLP 2"));
+    builtin_cams.push(slint::SharedString::from("MLP 3"));
     
     ui.set_local_cameras(std::rc::Rc::new(slint::VecModel::from(local_cams)).into());
     ui.set_builtin_cameras(std::rc::Rc::new(slint::VecModel::from(builtin_cams)).into());
@@ -169,7 +189,11 @@ async fn main() -> Result<(), slint::PlatformError> {
                 if idx >= 8 { return; }
                 
                 // Clear any MLP binding if re-assigning manually
-                cameras_rc.borrow_mut()[idx] = inputs::ndi::AsyncNdiReceiver::new(&source_name);
+                if source_name.starts_with("MLP ") {
+                    cameras_rc.borrow_mut()[idx] = None;
+                } else {
+                    cameras_rc.borrow_mut()[idx] = inputs::ndi::AsyncNdiReceiver::new(&source_name);
+                }
                 
                 let mut names = names_rc.borrow_mut();
                 names[idx] = source_name.to_string();
@@ -202,13 +226,20 @@ async fn main() -> Result<(), slint::PlatformError> {
 
     ui.on_assign_cam_to_slot({
         let mlps_rc = mlps_state.clone();
+        let ui_handle = ui.as_weak();
         move |mlp_idx, slot_idx, cam_idx| {
             let mut mlps = mlps_rc.borrow_mut();
             if let Some(mlp) = mlps.get_mut(mlp_idx as usize) {
                 if let Some(slot) = mlp.slots.get_mut(slot_idx as usize) {
-                    slot.source_name = format!("CAM {}", cam_idx);
+                    if cam_idx == -1 {
+                        if let Some(ui) = ui_handle.upgrade() {
+                            slot.source_name = ui.get_layer_settings_source().to_string();
+                        }
+                    } else {
+                        slot.source_name = format!("CAM {}", cam_idx);
+                    }
                     slot.active = true;
-                    println!("Step 2: Assigned CAM {} to MLP {} Slot {}", cam_idx, mlp_idx + 1, slot_idx + 1);
+                    println!("Step 2: Assigned {} to MLP {} Slot {}", slot.source_name, mlp_idx + 1, slot_idx + 1);
                 }
             }
         }
@@ -385,6 +416,7 @@ async fn main() -> Result<(), slint::PlatformError> {
                         ui.set_layer_settings_pos_y(slot.settings.pos[1]);
                         ui.set_layer_settings_scale_x(slot.settings.scale[0]);
                         ui.set_layer_settings_scale_y(slot.settings.scale[1]);
+                        ui.set_layer_settings_zoom(slot.settings.zoom);
                         ui.set_layer_settings_opacity(slot.settings.opacity);
                     }
                     ui.set_show_layer_settings(true);
@@ -396,60 +428,122 @@ async fn main() -> Result<(), slint::PlatformError> {
     // We need a specific callback for selecting a SLOT within an MLP
     // For now we'll reuse apply_layer_settings as Slot selection/update
 
-    ui.on_apply_layer_settings({
+    ui.on_live_update({
         let mlps_rc = mlps_state.clone();
-        move |target_id, slot_id, src, px, py, sx, sy, op| {
-            let mut mlps = mlps_rc.borrow_mut();
-            let mlp_idx = if target_id >= 2 { (target_id - 2) as usize } else { 0 };
-            if let Some(mlp) = mlps.get_mut(mlp_idx) {
-                if let Some(slot) = mlp.slots.get_mut(slot_id as usize) {
-                    slot.source_name = src.to_string();
-                    slot.settings.pos = [px, py];
-                    slot.settings.scale = [sx, sy];
-                    slot.settings.opacity = op;
-                    slot.active = !slot.source_name.is_empty();
+        let layers_rc = global_layers_state.clone();
+        move |target_id, slot_id, src, px, py, sx, sy, zm, cl, ct, cr, cb, op| {
+            if target_id < 2 {
+                // USK 1/2
+                let mut layers = layers_rc.borrow_mut();
+                if let Some(layer) = layers.get_mut(target_id as usize) {
+                    layer.source_name = src.to_string();
+                    layer.settings.pos = [px, py];
+                    layer.settings.scale = [sx, sy];
+                    layer.settings.zoom = zm;
+                    layer.settings.crop = [cl, ct, cr, cb];
+                    layer.settings.opacity = op;
+                    layer.active = true;
+                }
+            } else {
+                // MLP 1/2/3
+                let mut mlps = mlps_rc.borrow_mut();
+                let mlp_idx = (target_id - 2) as usize;
+                if let Some(mlp) = mlps.get_mut(mlp_idx) {
+                    if let Some(slot) = mlp.slots.get_mut(slot_id as usize) {
+                        slot.source_name = src.to_string();
+                        slot.settings.pos = [px, py];
+                        slot.settings.scale = [sx, sy];
+                        slot.settings.zoom = zm;
+                        slot.settings.crop = [cl, ct, cr, cb];
+                        slot.settings.opacity = op;
+                        slot.active = true;
+                    }
+                }
+                // Also update the global layer state for this MLP as a container
+                let mut layers = layers_rc.borrow_mut();
+                if let Some(layer) = layers.get_mut(target_id as usize) {
+                    layer.active = true; // Ensure it's active if being edited
                 }
             }
         }
     });
 
-    ui.on_live_update({
+    ui.on_apply_layer_settings({
         let mlps_rc = mlps_state.clone();
-        move |target_id, slot_id, src, px, py, sx, sy, op| {
-            let mut mlps = mlps_rc.borrow_mut();
-            let mlp_idx = if target_id >= 2 { (target_id - 2) as usize } else { 0 };
-            
-            if let Some(mlp) = mlps.get_mut(mlp_idx) {
-                if let Some(slot) = mlp.slots.get_mut(slot_id as usize) {
-                    slot.source_name = src.to_string();
-                    slot.settings.pos = [px, py];
-                    slot.settings.scale = [sx, sy];
-                    slot.settings.opacity = op;
-                    slot.active = true;
+        let layers_rc = global_layers_state.clone();
+        move |target_id, slot_id, src, px, py, sx, sy, zm, cl, ct, cr, cb, op| {
+            if target_id < 2 {
+                let mut layers = layers_rc.borrow_mut();
+                if let Some(layer) = layers.get_mut(target_id as usize) {
+                    layer.source_name = src.to_string();
+                    layer.settings.pos = [px, py];
+                    layer.settings.scale = [sx, sy];
+                    layer.settings.zoom = zm;
+                    layer.settings.crop = [cl, ct, cr, cb];
+                    layer.settings.opacity = op;
+                    layer.active = true;
+                }
+            } else {
+                let mut mlps = mlps_rc.borrow_mut();
+                let mlp_idx = (target_id - 2) as usize;
+                if let Some(mlp) = mlps.get_mut(mlp_idx) {
+                    if let Some(slot) = mlp.slots.get_mut(slot_id as usize) {
+                        slot.source_name = src.to_string();
+                        slot.settings.pos = [px, py];
+                        slot.settings.scale = [sx, sy];
+                        slot.settings.zoom = zm;
+                        slot.settings.crop = [cl, ct, cr, cb];
+                        slot.settings.opacity = op;
+                        slot.active = true;
+                    }
+                }
+                let mut layers = layers_rc.borrow_mut();
+                if let Some(layer) = layers.get_mut(target_id as usize) {
+                    layer.active = true;
                 }
             }
+            println!("Layer Settings Applied to Target {}, Slot {}: Source={}, Zoom={}", target_id, slot_id, src, zm);
         }
     });
 
     ui.on_select_slot({
         let ui_handle = ui.as_weak();
         let mlps_rc = mlps_state.clone();
+        let layers_rc = global_layers_state.clone();
         move |target_id, slot_id| {
             if let Some(ui) = ui_handle.upgrade() {
-                let mlps = mlps_rc.borrow();
-                // target_id: 0=USK1, 1=USK2, 2=MLP1, 3=MLP2, 4=MLP3
-                // We currently only manage MLP 1-3 (idx 0-2) in mlps_state
-                // USK 1-2 uses global_layers_state (todo: unify these if needed)
-                let mlp_idx = if target_id >= 2 { (target_id - 2) as usize } else { 0 };
-                
-                if let Some(mlp) = mlps.get(mlp_idx) {
-                    if let Some(slot) = mlp.slots.get(slot_id as usize) {
-                        ui.set_layer_settings_source(slot.source_name.clone().into());
-                        ui.set_layer_settings_pos_x(slot.settings.pos[0]);
-                        ui.set_layer_settings_pos_y(slot.settings.pos[1]);
-                        ui.set_layer_settings_scale_x(slot.settings.scale[0]);
-                        ui.set_layer_settings_scale_y(slot.settings.scale[1]);
-                        ui.set_layer_settings_opacity(slot.settings.opacity);
+                if target_id < 2 {
+                    let layers = layers_rc.borrow();
+                    if let Some(layer) = layers.get(target_id as usize) {
+                        ui.set_layer_settings_source(layer.source_name.clone().into());
+                        ui.set_layer_settings_pos_x(layer.settings.pos[0]);
+                        ui.set_layer_settings_pos_y(layer.settings.pos[1]);
+                        ui.set_layer_settings_scale_x(layer.settings.scale[0]);
+                        ui.set_layer_settings_scale_y(layer.settings.scale[1]);
+                        ui.set_layer_settings_zoom(layer.settings.zoom);
+                        ui.set_layer_settings_crop_left(layer.settings.crop[0]);
+                        ui.set_layer_settings_crop_top(layer.settings.crop[1]);
+                        ui.set_layer_settings_crop_right(layer.settings.crop[2]);
+                        ui.set_layer_settings_crop_bottom(layer.settings.crop[3]);
+                        ui.set_layer_settings_opacity(layer.settings.opacity);
+                    }
+                } else {
+                    let mlps = mlps_rc.borrow();
+                    let mlp_idx = (target_id - 2) as usize;
+                    if let Some(mlp) = mlps.get(mlp_idx) {
+                        if let Some(slot) = mlp.slots.get(slot_id as usize) {
+                            ui.set_layer_settings_source(slot.source_name.clone().into());
+                            ui.set_layer_settings_pos_x(slot.settings.pos[0]);
+                            ui.set_layer_settings_pos_y(slot.settings.pos[1]);
+                            ui.set_layer_settings_scale_x(slot.settings.scale[0]);
+                            ui.set_layer_settings_scale_y(slot.settings.scale[1]);
+                            ui.set_layer_settings_zoom(slot.settings.zoom);
+                            ui.set_layer_settings_crop_left(slot.settings.crop[0]);
+                            ui.set_layer_settings_crop_top(slot.settings.crop[1]);
+                            ui.set_layer_settings_crop_right(slot.settings.crop[2]);
+                            ui.set_layer_settings_crop_bottom(slot.settings.crop[3]);
+                            ui.set_layer_settings_opacity(slot.settings.opacity);
+                        }
                     }
                 }
             }
@@ -486,21 +580,38 @@ async fn main() -> Result<(), slint::PlatformError> {
 
                     match preset_id {
                         0 => { // SIDE SLICE 1+1
-                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [-1.0, 1.0], scale: [1.0, 2.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
-                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.0, 1.0], scale: [1.0, 2.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
+                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [-0.5, 0.0], scale: [1.0, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.5, 0.0], scale: [1.0, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
                             for i in 2..5 { mlp.slots[i].active = false; }
                         },
                         1 => { // SIDE SLICE 1+2
-                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [-1.0, 1.0], scale: [1.0, 2.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
-                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.0, 1.0], scale: [1.0, 1.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
-                            mlp.slots[2] = LayerState { source_name: "CAM 3".into(), settings: LayerUniform { pos: [0.0, 0.0], scale: [1.0, 1.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
+                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [-0.5, 0.0], scale: [1.0, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.5, 0.5], scale: [1.0, 1.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[2] = LayerState { source_name: "CAM 3".into(), settings: LayerUniform { pos: [0.5, -0.5], scale: [1.0, 1.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
                             for i in 3..5 { mlp.slots[i].active = false; }
                         },
                         2 => { // 3 STRIPES
-                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [-1.0, 1.0], scale: [0.66, 2.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
-                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [-0.34, 1.0], scale: [0.66, 2.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
-                            mlp.slots[2] = LayerState { source_name: "CAM 3".into(), settings: LayerUniform { pos: [0.32, 1.0], scale: [0.68, 2.0], opacity: 1.0, _padding: [0.0; 3] }, active: true };
+                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [-0.66, 0.0], scale: [0.66, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.0, 0.0], scale: [0.66, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[2] = LayerState { source_name: "CAM 3".into(), settings: LayerUniform { pos: [0.66, 0.0], scale: [0.66, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
                             for i in 3..5 { mlp.slots[i].active = false; }
+                        },
+                        3 => { // PIP TOP RIGHT
+                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [0.0, 0.0], scale: [2.0, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.5, 0.5], scale: [0.8, 0.8], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            for i in 2..5 { mlp.slots[i].active = false; }
+                        },
+                        4 => { // PIP BOTTOM RIGHT
+                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [0.0, 0.0], scale: [2.0, 2.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.5, -0.5], scale: [0.8, 0.8], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            for i in 2..5 { mlp.slots[i].active = false; }
+                        },
+                        5 => { // GRID 4
+                            mlp.slots[0] = LayerState { source_name: "CAM 1".into(), settings: LayerUniform { pos: [-0.5, 0.5], scale: [1.0, 1.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[1] = LayerState { source_name: "CAM 2".into(), settings: LayerUniform { pos: [0.5, 0.5], scale: [1.0, 1.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[2] = LayerState { source_name: "CAM 3".into(), settings: LayerUniform { pos: [-0.5, -0.5], scale: [1.0, 1.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[3] = LayerState { source_name: "CAM 4".into(), settings: LayerUniform { pos: [0.5, -0.5], scale: [1.0, 1.0], crop: [0.0; 4], zoom: 1.0, opacity: 1.0, _padding: [0.0; 2] }, active: true };
+                            mlp.slots[4].active = false;
                         },
                         _ => {}
                     }
@@ -512,6 +623,11 @@ async fn main() -> Result<(), slint::PlatformError> {
                         ui.set_layer_settings_pos_y(slot.settings.pos[1]);
                         ui.set_layer_settings_scale_x(slot.settings.scale[0]);
                         ui.set_layer_settings_scale_y(slot.settings.scale[1]);
+                        ui.set_layer_settings_zoom(slot.settings.zoom);
+                        ui.set_layer_settings_crop_left(slot.settings.crop[0]);
+                        ui.set_layer_settings_crop_top(slot.settings.crop[1]);
+                        ui.set_layer_settings_crop_right(slot.settings.crop[2]);
+                        ui.set_layer_settings_crop_bottom(slot.settings.crop[3]);
                         ui.set_layer_settings_opacity(slot.settings.opacity);
                     }
                 }
@@ -553,11 +669,21 @@ async fn main() -> Result<(), slint::PlatformError> {
                             
                             let frame = if slot.source_name.starts_with("CAM ") {
                                 let cam_id = slot.source_name.trim_start_matches("CAM ").parse::<usize>().unwrap_or(1) - 1;
-                                cams.get(cam_id).and_then(|c| c.as_ref()).map(|c: &inputs::ndi::AsyncNdiReceiver| c.get_latest_frame()).unwrap_or_else(|| black_frame.clone())
-                            } else if let Some(idx) = names.iter().position(|r| r == &slot.source_name) {
-                                cams.get(idx).and_then(|c| c.as_ref()).map(|c: &inputs::ndi::AsyncNdiReceiver| c.get_latest_frame()).unwrap_or_else(|| black_frame.clone())
+                                cams.get(cam_id).and_then(|c| c.as_ref()).map(|c| c.get_latest_frame()).unwrap_or_else(|| black_frame.clone())
                             } else {
-                                black_frame.clone()
+                                // Try to find by name in cam_names or ndi_sources
+                                let mut found_frame = None;
+                                if let Some(idx) = names.iter().position(|r| r == &slot.source_name) {
+                                    found_frame = cams.get(idx).and_then(|c| c.as_ref()).map(|c| c.get_latest_frame());
+                                }
+                                
+                                if found_frame.is_none() && !slot.source_name.is_empty() {
+                                    // Try matching directly as NDI source if it's not in the 8 slots
+                                    // (This requires a way to get *any* active receiver by name)
+                                    // For now, let's at least check if it's currently assigned somewhere
+                                }
+                                
+                                found_frame.unwrap_or_else(|| black_frame.clone())
                             };
                             
                             stack.push(GpuLayer { frame, settings: slot.settings });
@@ -591,9 +717,72 @@ async fn main() -> Result<(), slint::PlatformError> {
                 let pgm_frame = get_bus_frame(pgm_idx);
                 let pvw_frame = get_bus_frame(pvw_idx);
 
+                // Settings for full-screen background
+                let bkgd_settings = LayerUniform {
+                    pos: [0.0, 0.0],
+                    scale: [2.0, 2.0],
+                    crop: [0.0; 4],
+                    zoom: 1.0,
+                    opacity: 1.0,
+                    _padding: [0.0; 2],
+                };
+
                 // GPU Composition
-                let mut pgm_stack = vec![GpuLayer { frame: pgm_frame.clone(), settings: LayerUniform::default() }];
-                let mut pvw_stack = vec![GpuLayer { frame: pvw_frame.clone(), settings: LayerUniform::default() }];
+                let mut pgm_stack = vec![GpuLayer { frame: pgm_frame.clone(), settings: bkgd_settings }];
+                let mut pvw_stack = vec![GpuLayer { frame: pvw_frame.clone(), settings: bkgd_settings }];
+
+                // Add active USK and MLP layers
+                {
+                    let pgm_vis = pgm_vis_rc.borrow();
+                    let pvw_vis = pvw_vis_rc.borrow();
+                    let layers = layers_rc.borrow();
+                    let cams = cameras_rc.borrow();
+                    let names = cam_names_rc.borrow();
+
+                    for i in 0..5 {
+                        // PGM
+                        if pgm_vis[i] {
+                            if i < 2 { // USK 1, 2
+                                let usk = &layers[i];
+                                let frame = if usk.source_name.starts_with("CAM ") {
+                                    let id = usk.source_name.trim_start_matches("CAM ").parse::<usize>().unwrap_or(1) - 1;
+                                    cams.get(id).and_then(|c| c.as_ref()).map(|c| c.get_latest_frame()).unwrap_or_else(|| black_frame.clone())
+                                } else if let Some(idx) = names.iter().position(|n| n == &usk.source_name) {
+                                    cams.get(idx).and_then(|c| c.as_ref()).map(|c| c.get_latest_frame()).unwrap_or_else(|| black_frame.clone())
+                                } else {
+                                    black_frame.clone()
+                                };
+                                pgm_stack.push(GpuLayer { frame, settings: usk.settings });
+                            } else { // MLP 1, 2, 3
+                                let mlp_id = i - 2;
+                                if let Some(frame) = mlp_frames.get(mlp_id) {
+                                    pgm_stack.push(GpuLayer { frame: frame.clone(), settings: layers[i].settings });
+                                }
+                            }
+                        }
+
+                        // PVW
+                        if pvw_vis[i] {
+                            if i < 2 { // USK 1, 2
+                                let usk = &layers[i];
+                                let frame = if usk.source_name.starts_with("CAM ") {
+                                    let id = usk.source_name.trim_start_matches("CAM ").parse::<usize>().unwrap_or(1) - 1;
+                                    cams.get(id).and_then(|c| c.as_ref()).map(|c| c.get_latest_frame()).unwrap_or_else(|| black_frame.clone())
+                                } else if let Some(idx) = names.iter().position(|n| n == &usk.source_name) {
+                                    cams.get(idx).and_then(|c| c.as_ref()).map(|c| c.get_latest_frame()).unwrap_or_else(|| black_frame.clone())
+                                } else {
+                                    black_frame.clone()
+                                };
+                                pvw_stack.push(GpuLayer { frame, settings: usk.settings });
+                            } else { // MLP 1, 2, 3
+                                let mlp_id = i - 2;
+                                if let Some(frame) = mlp_frames.get(mlp_id) {
+                                    pvw_stack.push(GpuLayer { frame: frame.clone(), settings: layers[i].settings });
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // 3. Add USK/MLP layers (Global ones)
                 // In Step 4, these will be the ones swapped by Cut/Take
@@ -622,6 +811,21 @@ async fn main() -> Result<(), slint::PlatformError> {
                     &pgm_data, 1920, 1080
                 ));
                 ui.set_pgm_image(slint_pgm.clone());
+
+                // 4. Update MLP Preview for UI
+                let target_id = ui.get_layer_settings_target_id() as usize;
+                if target_id >= 2 {
+                    let mlp_id = target_id - 2;
+                    if let Some(mlp_frame) = mlp_frames.get(mlp_id) {
+                        let mlp_img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
+                            &mlp_frame.data, 1920, 1080
+                        ));
+                        ui.set_mlp_preview_image(mlp_img);
+                    }
+                } else {
+                    // For USK, maybe just show its resolved frame or black?
+                    // For now, clear it or show main pvw
+                }
 
                 // Sync the internal CPU compositor state for NDI sender (which still expects it for now)
                 comp.pgm_frame = Arc::new(core::frame::VideoFrame {
