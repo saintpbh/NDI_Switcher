@@ -5,6 +5,7 @@ import {
     LineEdit,
     ListView,
     StandardTableView,
+    Slider,
 } from "std-widgets.slint";
 
 component Monitor {
@@ -67,6 +68,7 @@ component BusButton {
     in property <bool> active;
     in property <bool> is_pgm;
     in property <bool> has_source: false;
+    in property <bool> is_mlp: false;
     callback clicked();
     width: 64px;
     height: 54px;
@@ -97,11 +99,21 @@ component BusButton {
             }
         }
 
+        if is_mlp: Rectangle {
+            height: 6px;
+            width: 6px;
+            background: #007aff;
+            border_radius: 3px;
+            x: parent.width - 10px;
+            y: 4px;
+        }
+
         TouchArea {
             pointer-event(event) => {
-                if (event.button == PointerEventButton.right || (event.button == PointerEventButton.left && event.modifiers.alt)) {
-                    // Right click or Option + Left click
+                if (event.button == PointerEventButton.right) {
                     right_clicked();
+                } else if (event.button == PointerEventButton.left && event.modifiers.alt) {
+                    alt_clicked();
                 } else if (event.button == PointerEventButton.left) {
                     clicked();
                 }
@@ -111,6 +123,32 @@ component BusButton {
     }
 
     callback right_clicked();
+    callback alt_clicked();
+}
+
+component MlpInstanceButton {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked;
+    Rectangle {
+        height: 40px;
+        background: active ? #007aff : (ta.has-hover ? #2c2c2e : transparent);
+        border-radius: 6px;
+        Text {
+            text: text;
+            color: #fff;
+            x: 12px;
+            vertical-alignment: center;
+            font-weight: active ? 800 : 500;
+        }
+
+        ta := TouchArea {
+            clicked => {
+                clicked();
+            }
+            mouse-cursor: pointer;
+        }
+    }
 }
 
 component ActionButton {
@@ -193,11 +231,11 @@ export component ProgramWindow inherits Window {
 
 component SourceAssignmentPopup {
     in property <[string]> ndi_list;
-    in property <[string]> cam_list; // Other cameras
-    in property <[string]> built_in_list; // Built-in cameras
-    in-out property <int> active_tab: 0;
+    in property <[string]> cam_list;
+    in property <[string]> built_in_list;
     in property <int> target_cam_index;
-    callback select_source(string, int); // name, cam_index
+    in-out property <int> active_tab: 0;
+    callback select_source(string, int);
     callback close();
 
     Rectangle {
@@ -211,7 +249,6 @@ component SourceAssignmentPopup {
         VerticalLayout {
             padding: 16px;
             spacing: 12px;
-
             HorizontalLayout {
                 alignment: space-between;
                 Text {
@@ -230,7 +267,6 @@ component SourceAssignmentPopup {
                 }
             }
 
-            // Tabs
             HorizontalLayout {
                 spacing: 4px;
                 height: 32px;
@@ -244,7 +280,7 @@ component SourceAssignmentPopup {
                 }
 
                 ActionButton {
-                    text: "CAMERAS";
+                    text: "CAMS";
                     primary: active_tab == 1;
                     btn_width: 120px;
                     clicked => {
@@ -253,7 +289,7 @@ component SourceAssignmentPopup {
                 }
 
                 ActionButton {
-                    text: "BUILT-IN";
+                    text: "BUILIN";
                     primary: active_tab == 2;
                     btn_width: 120px;
                     clicked => {
@@ -262,10 +298,9 @@ component SourceAssignmentPopup {
                 }
             }
 
-            // List
             Rectangle {
                 background: #000;
-                border-radius: 6px;
+                border_radius: 6px;
                 clip: true;
                 ListView {
                     for src in (active_tab == 0 ? ndi_list : (active_tab == 1 ? cam_list : built_in_list)): Rectangle {
@@ -285,13 +320,545 @@ component SourceAssignmentPopup {
                                 close();
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
 
-                        Rectangle {
-                            y: parent.height - 1px;
-                            height: 1px;
-                            background: #38383a;
-                            width: 100%;
+component MultiLayerManager {
+    in property <string> title: "MULTI-LAYER MANAGER";
+    in property <image> pvw_image;
+    in property <[string]> ndi_list;
+    in property <[string]> cam_list;
+    in property <[string]> built_in_list;
+    in-out property <string> source_name;
+    in-out property <float> pos_x: -1.0;
+    in-out property <float> pos_y: 1.0;
+    in-out property <float> scale_x: 2.0;
+    in-out property <float> scale_y: 2.0;
+    in-out property <float> layer_opacity: 1.0;
+    in-out property <int> flow_step: 0; // 0=Layout, 1=Sources, 2=Transform
+    in-out property <int> source_tab: 0; // 0=NDI, 1=CAMS, 2=BUILT-IN
+    in-out property <int> active_mlp_idx: 0; // Step 0
+    in-out property <int> selected_slot_id: 0; // Which slot within the MLP we are mapping
+    in property <[bool]> slots_active; // Which slots are active in current preset
+
+    // Callback for Step 0
+    callback select_mlp(int);
+    // Callback for Slot selection (syncs UI with backend)
+    callback select_slot(int, int); // mlp_idx, slot_id
+    
+    // Callback for Step 2 (Logical Mapping)
+    callback assign_cam_to_slot(int, int, int); // mlp_idx, slot_id, cam_id
+    callback close();
+    callback apply(string, float, float, float, float, float);
+    callback live_update(int, string, float, float, float, float, float); // slot_id, src, px, py, sx, sy, op
+    callback apply_preset(int);
+
+    Rectangle {
+        background: #1c1c1e;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #38383a;
+        width: 800px;
+        height: 600px;
+
+        HorizontalLayout {
+            // Sidebar
+            VerticalLayout {
+                width: 180px;
+                padding: 16px;
+                spacing: 8px;
+                Text {
+                    text: "LAYERS";
+                    color: #8e8e93;
+                    font-size: 11px;
+                    font-weight: 800;
+                }
+
+                Rectangle {
+                    height: 8px;
+                } // Spacer replaced padding
+
+                VerticalLayout {
+                    spacing: 12px;
+                    for id in [0, 1, 2]: MlpInstanceButton {
+                        text: "MLP " + (id + 1);
+                        active: active_mlp_idx == id;
+                        clicked => {
+                            active_mlp_idx = id;
+                            root.select_mlp(id);
                         }
+                    }
+                }
+
+                Rectangle {
+                    height: 16px;
+                } // Top spacer
+                Text {
+                    text: "SLOTS";
+                    color: #8e8e93;
+                    font-size: 11px;
+                    font-weight: 800;
+                }
+
+                Rectangle {
+                    height: 8px;
+                } // Bottom spacer
+
+                VerticalLayout {
+                    spacing: 8px;
+                    for id in [0, 1, 2, 3, 4]: Rectangle {
+                        height: 32px;
+                        background: selected_slot_id == id ? #3a3a3c : (sla.has-hover ? #2c2c2e : transparent);
+                        border-radius: 4px;
+                        opacity: slots_active[id] ? 1.0 : 0.3;
+                        Text {
+                            text: "Slot " + (id + 1);
+                            color: #fff;
+                            x: 12px;
+                            vertical-alignment: center;
+                            font-size: 12px;
+                        }
+
+                        sla := TouchArea {
+                            enabled: slots_active[id];
+                            clicked => {
+                                selected_slot_id = id;
+                                select_slot(active_mlp_idx, id);
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                ActionButton {
+                    text: "CLOSE";
+                    btn_width: 148px;
+                    clicked => {
+                        close();
+                    }
+                }
+            }
+
+            // Divider
+            Rectangle {
+                width: 1px;
+                background: #333;
+            }
+
+            // Content area
+            VerticalLayout {
+                padding: 20px;
+                spacing: 16px;
+                horizontal-stretch: 1;
+
+                // Workflow Tabs
+                HorizontalLayout {
+                    spacing: 4px;
+                    height: 32px;
+                    ActionButton {
+                        text: "1. LAYOUT";
+                        primary: flow_step == 0;
+                        clicked => {
+                            flow_step = 0;
+                        }
+                    }
+
+                    ActionButton {
+                        text: "2. SOURCES";
+                        primary: flow_step == 1;
+                        clicked => {
+                            flow_step = 1;
+                        }
+                    }
+
+                    ActionButton {
+                        text: "3. TRANSFORM";
+                        primary: flow_step == 2;
+                        clicked => {
+                            flow_step = 2;
+                        }
+                    }
+                }
+
+                // STEP 1: LAYOUT PRESETS
+                if flow_step == 0: VerticalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "STEP 1: SELECT PRESET FOR MLP " + (active_mlp_idx + 1);
+                        color: #0a84ff;
+                        font-size: 11px;
+                        font-weight: 800;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        ActionButton {
+                            text: "SIDE SLICE (1+1)";
+                            btn_width: 140px;
+                            clicked => {
+                                apply_preset(0);
+                            }
+                        }
+
+                        ActionButton {
+                            text: "SIDE SLICE (1+2)";
+                            btn_width: 140px;
+                            clicked => {
+                                apply_preset(1);
+                            }
+                        }
+
+                        ActionButton {
+                            text: "3 STRIPES";
+                            btn_width: 140px;
+                            clicked => {
+                                apply_preset(2);
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: center;
+                        ActionButton {
+                            text: "PIP TOP RIGHT";
+                            btn_width: 140px;
+                            clicked => {
+                                apply_preset(3);
+                            }
+                        }
+
+                        ActionButton {
+                            text: "PIP BOTTOM RIGHT";
+                            btn_width: 140px;
+                            clicked => {
+                                apply_preset(4);
+                            }
+                        }
+
+                        ActionButton {
+                            text: "MLP GRID (4)";
+                            btn_width: 140px;
+                            clicked => {
+                                apply_preset(5);
+                            }
+                        }
+                    }
+                }
+
+                // STEP 2: SOURCE ASSIGNMENT
+                if flow_step == 1: VerticalLayout {
+                    spacing: 12px;
+                    Text {
+                        text: "STEP 2: ASSIGN SOURCE TO SLOT " + (selected_slot_id + 1);
+                        color: #0a84ff;
+                        font-size: 11px;
+                        font-weight: 800;
+                    }
+
+                    Text {
+                        text: "CURRENT SOURCE: " + source_name;
+                        color: #fff;
+                        font-size: 14px;
+                        font-weight: 600;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 4px;
+                        height: 28px;
+                        ActionButton {
+                            text: "NDI";
+                            primary: source_tab == 0;
+                            clicked => {
+                                source_tab = 0;
+                            }
+                        }
+
+                        ActionButton {
+                            text: "CAMS";
+                            primary: source_tab == 1;
+                            clicked => {
+                                source_tab = 1;
+                            }
+                        }
+
+                        ActionButton {
+                            text: "BUILT-IN";
+                            primary: source_tab == 2;
+                            clicked => {
+                                source_tab = 2;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        background: #000;
+                        border-radius: 4px;
+                        height: 120px;
+                        clip: true;
+                        if source_tab == 1: VerticalBox {
+                            padding: 8px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                for i in 4: ActionButton {
+                                    text: "CAM " + (i + 1);
+                                    btn_width: 60px;
+                                    clicked => {
+                                        source_name = "CAM " + (i + 1);
+                                        root.assign_cam_to_slot(active_mlp_idx, selected_slot_id, i + 1);
+                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: center;
+                                for i in 4: ActionButton {
+                                    text: "CAM " + (i + 5);
+                                    btn_width: 60px;
+                                    clicked => {
+                                        source_name = "CAM " + (i + 5);
+                                        root.assign_cam_to_slot(active_mlp_idx, selected_slot_id, i + 5);
+                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    }
+                                }
+                            }
+                        }
+                        if source_tab != 1: ListView {
+                            for src in (source_tab == 0 ? ndi_list : built_in_list): Rectangle {
+                                height: 32px;
+                                background: sta.has-hover ? #2c2c2e : transparent;
+                                Text {
+                                    x: 8px;
+                                    text: src;
+                                    color: #fff;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+
+                                sta := TouchArea {
+                                    clicked => {
+                                        source_name = src;
+                                        live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Preview Image with Guide Lines (Step 1)
+                Rectangle {
+                    width: 480px;
+                    height: 270px;
+                    clip: true;
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: pvw_image;
+                    }
+                    
+                    // Dynamic Layout Guide Lines (All active slots)
+                    for act_id in [0, 1, 2, 3, 4]: Rectangle {
+                        visible: slots_active[act_id] && (selected_slot_id == act_id);
+                        border-width: selected_slot_id == act_id ? 2px : 1px;
+                        border-color: selected_slot_id == act_id ? #00FF00 : #00FF0060;
+                        background: selected_slot_id == act_id ? #00FF0022 : transparent;
+                        
+                        // These would ideally come from the MLP state, but for the guide we'll need to approximate or pass more data.
+                        // For now we just show the SELECTED one accurately, andOthers as "active areas"
+                        // TO DO: Pass full MLP slot settings to Manager for accurate Multi-Guide
+                        x: (pos_x + 1.0) / 2.0 * parent.width;
+                        y: (1.0 - pos_y) / 2.0 * parent.height;
+                        width: scale_x / 2.0 * parent.width;
+                        height: scale_y / 2.0 * parent.height;
+                        Text {
+                            text: "SLOT " + (act_id + 1);
+                            color: #00FF00;
+                            font-size: 10px;
+                            font-weight: 800;
+                            x: 5px;
+                            y: 5px;
+                        }
+                    }
+                }
+
+                if flow_step == 2: VerticalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "STEP 3: FINE TUNE SLOT " + (selected_slot_id + 1);
+                        color: #0a84ff;
+                        font-size: 11px;
+                        font-weight: 800;
+                    }
+
+                    // Transform Sliders
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "POS X";
+                                color: #fff;
+                                width: 50px;
+                                vertical-alignment: center;
+                            }
+
+                            Slider {
+                                value <=> pos_x;
+                                minimum: -1.0;
+                                maximum: 1.0;
+                                changed => {
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+
+                            Text {
+                                text: round(pos_x * 100) / 100;
+                                color: #fff;
+                                width: 40px;
+                                horizontal-alignment: right;
+                            }
+
+                            ActionButton {
+                                text: "↺";
+                                btn_width: 25px;
+                                clicked => {
+                                    pos_x = 0.0;
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "POS Y";
+                                color: #fff;
+                                width: 50px;
+                                vertical-alignment: center;
+                            }
+
+                            Slider {
+                                value <=> pos_y;
+                                minimum: -1.0;
+                                maximum: 1.0;
+                                changed => {
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+
+                            Text {
+                                text: round(pos_y * 100) / 100;
+                                color: #fff;
+                                width: 40px;
+                                horizontal-alignment: right;
+                            }
+
+                            ActionButton {
+                                text: "↺";
+                                btn_width: 25px;
+                                clicked => {
+                                    pos_y = 0.0;
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "WIDTH";
+                                color: #fff;
+                                width: 50px;
+                                vertical-alignment: center;
+                            }
+
+                            Slider {
+                                value <=> scale_x;
+                                minimum: 0.1;
+                                maximum: 2.0;
+                                changed => {
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+
+                            Text {
+                                text: round(scale_x * 100) / 100;
+                                color: #fff;
+                                width: 40px;
+                                horizontal-alignment: right;
+                            }
+
+                            ActionButton {
+                                text: "↺";
+                                btn_width: 25px;
+                                clicked => {
+                                    scale_x = 2.0;
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 12px;
+                            Text {
+                                text: "HEIGHT";
+                                color: #fff;
+                                width: 50px;
+                                vertical-alignment: center;
+                            }
+
+                            Slider {
+                                value <=> scale_y;
+                                minimum: 0.1;
+                                maximum: 2.0;
+                                changed => {
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+
+                            Text {
+                                text: round(scale_y * 100) / 100;
+                                color: #fff;
+                                width: 40px;
+                                horizontal-alignment: right;
+                            }
+
+                            ActionButton {
+                                text: "↺";
+                                btn_width: 25px;
+                                clicked => {
+                                    scale_y = 2.0;
+                                    live_update(selected_slot_id, source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                ActionButton {
+                    text: "APPLY SETTINGS";
+                    primary: true;
+                    height: 40px;
+                    width: 100%;
+                    clicked => {
+                        apply(source_name, pos_x, pos_y, scale_x, scale_y, layer_opacity);
                     }
                 }
             }
@@ -305,6 +872,8 @@ export component AppWindow inherits Window {
     height: 750px;
     background: #000;
 
+    callback assign_mlp_to_button(int, int); // cam_id, mlp_id
+    callback assign_cam_to_slot(int, int, int); // mlp_idx, slot_id, cam_id
     in property <image> pvw_image;
     in property <image> pgm_image;
     in property <int> pgm_index: 0;
@@ -328,6 +897,35 @@ export component AppWindow inherits Window {
     in property <[string]> builtin_cameras: [];
     property <bool> show_assignment: false;
     property <int> assignment_target: 0;
+
+    // Layer Settings State
+    in-out property <bool> show_layer_settings: false;
+    in-out property <string> layer_settings_title: "USK 1 SETTINGS";
+    in-out property <string> layer_settings_source: "";
+    in-out property <float> layer_settings_pos_x: -1.0;
+    in-out property <float> layer_settings_pos_y: 1.0;
+    in-out property <float> layer_settings_scale_x: 2.0;
+    in-out property <float> layer_settings_scale_y: 2.0;
+    in-out property <float> layer_settings_opacity: 1.0;
+    in-out property <int> layer_settings_target_id: 0; // 0=USK1, 1=USK2, 2=MLP1, etc.
+    
+    // M/E States
+    in property <[bool]> pvw_layers_active: [false, false, false, false, false];
+    in property <[bool]> pgm_layers_active: [false, false, false, false, false];
+    
+    // Next Transition (NEXT TRANS)
+    in-out property <bool> nt_bkgd: true;
+    in-out property <bool> nt_usk1: false;
+    in-out property <bool> nt_usk2: false;
+    in-out property <bool> nt_mlp1: false;
+    in-out property <bool> nt_mlp2: false;
+    in-out property <bool> nt_mlp3: false;
+
+    in property <[bool]> mlp1_active_slots: [true, true, false, false, false];
+    in property <[bool]> mlp2_active_slots: [true, true, false, false, false];
+    in property <[bool]> mlp3_active_slots: [true, true, false, false, false];
+    in property <[bool]> usk1_active_slots: [true, false, false, false, false];
+    in property <[bool]> usk2_active_slots: [true, false, false, false, false];
     
     // Resource Monitor Properties
     in property <float> cpu_load: 0;
@@ -344,6 +942,12 @@ export component AppWindow inherits Window {
     callback assign_source(string, int);
     callback toggle_output(string);
     callback toggle_external_pgm();
+    callback apply_layer_settings(int, int, string, float, float, float, float, float); // target_id, slot_id, src, px, py, sx, sy, op
+    callback live_update(int, int, string, float, float, float, float, float); // target_id, slot_id, src, px, py, sx, sy, op
+    callback select_slot(int, int); // target_id, slot_id
+    callback open_layer_settings(target_id: int); // name, pos_x, pos_y, scale_y, opacity
+    callback toggle_layer_on_air(int, bool); // id, is_pgm
+    callback apply_preset(int);
 
     VerticalLayout {
         padding: 16px;
@@ -459,7 +1063,7 @@ export component AppWindow inherits Window {
                         spacing: 12px;
                         alignment: start;
                         for i in 8: BusButton {
-                            label: i + 1;
+                            label: cam_names[i];
                             active: pvw_index == i;
                             is_pgm: false;
                             has_source: cam_active[i];
@@ -469,6 +1073,10 @@ export component AppWindow inherits Window {
                             right_clicked => {
                                 assignment_target = i;
                                 show_assignment = true;
+                            }
+                            alt_clicked => {
+                                // Step 4: Bind active MLP to this button
+                                assign_mlp_to_button(i, layer_settings_target_id);
                             }
                         }
                     }
@@ -500,11 +1108,19 @@ export component AppWindow inherits Window {
                             ActionButton {
                                 text: "USK 1";
                                 btn_width: 135px;
+                                primary: pgm_layers_active[0];
+                                clicked => {
+                                    open_layer_settings(0);
+                                }
                             }
 
                             ActionButton {
                                 text: "USK 2";
                                 btn_width: 135px;
+                                primary: pgm_layers_active[1];
+                                clicked => {
+                                    open_layer_settings(1);
+                                }
                             }
                         }
 
@@ -513,11 +1129,19 @@ export component AppWindow inherits Window {
                             ActionButton {
                                 text: "MLP 1";
                                 btn_width: 135px;
+                                primary: pgm_layers_active[2];
+                                clicked => {
+                                    open_layer_settings(2);
+                                }
                             }
 
                             ActionButton {
                                 text: "MLP 2";
                                 btn_width: 135px;
+                                primary: pgm_layers_active[3];
+                                clicked => {
+                                    open_layer_settings(3);
+                                }
                             }
                         }
 
@@ -526,11 +1150,18 @@ export component AppWindow inherits Window {
                             ActionButton {
                                 text: "MLP 3";
                                 btn_width: 135px;
+                                primary: pgm_layers_active[4];
+                                clicked => {
+                                    open_layer_settings(4);
+                                }
                             }
 
                             ActionButton {
-                                text: "SETTINGS";
-                                btn_width: 135px;
+                                text: "MULTI-LAYER SETUP";
+                                btn_width: 276px;
+                                clicked => {
+                                    open_layer_settings(0);
+                                }
                             }
                         }
                     }
@@ -604,46 +1235,112 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Transition Section
+                // Next Trans & Transition Section
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 20px;
                     alignment: center;
-                    ActionButton {
-                        text: "CUT";
-                        clicked => {
-                            cut();
+                    
+                    // Next Trans
+                    VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                            text: "NEXT TRANS";
+                            color: #666;
+                            font-size: 10px;
+                            font-weight: 900;
+                            horizontal-alignment: center;
                         }
-                        btn_width: 70px;
+
+                        HorizontalLayout {
+                            spacing: 4px;
+                            ActionButton {
+                                text: "BKGD";
+                                primary: nt_bkgd;
+                                btn_width: 45px;
+                                clicked => {
+                                    nt_bkgd = !nt_bkgd;
+                                }
+                            }
+
+                            ActionButton {
+                                text: "U1";
+                                primary: nt_usk1;
+                                btn_width: 35px;
+                                clicked => {
+                                    nt_usk1 = !nt_usk1;
+                                }
+                            }
+
+                            ActionButton {
+                                text: "U2";
+                                primary: nt_usk2;
+                                btn_width: 35px;
+                                clicked => {
+                                    nt_usk2 = !nt_usk2;
+                                }
+                            }
+
+                            ActionButton {
+                                text: "M1";
+                                primary: nt_mlp1;
+                                btn_width: 35px;
+                                clicked => {
+                                    nt_mlp1 = !nt_mlp1;
+                                }
+                            }
+                        }
                     }
 
-                    ActionButton {
-                        text: "AUTO / TAKE";
-                        primary: true;
-                        clicked => {
-                            take();
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: center;
+                        ActionButton {
+                            text: "CUT";
+                            clicked => {
+                                cut();
+                            }
+                            btn_width: 70px;
                         }
-                        btn_width: 110px;
-                    }
-                }
 
-                // DSK Section
+                        ActionButton {
+                            text: "AUTO / TAKE";
+                            primary: true;
+                            clicked => {
+                                take();
+                            }
+                            btn_width: 110px;
+                        }
+                    }
+
+                    // DSK Section
                 ActionButton {
-                    text: dsk_active ? "DSK ACTIVE" : "DSK OFF";
-                    primary: dsk_active;
-                    danger: dsk_active;
-                    clicked => {
-                        toggle_dsk();
+                        text: dsk_active ? "DSK ACTIVE" : "DSK OFF";
+                        primary: dsk_active;
+                        danger: dsk_active;
+                        clicked => {
+                            toggle_dsk();
+                        }
+                        btn_width: 90px;
                     }
-                    btn_width: 90px;
                 }
             }
         }
-    }
-
-    // Overlay Popup
+    } // End of main VerticalLayout
+    
+    // Modals (Overlays)
     if show_assignment: Rectangle {
-        background: #00000088;
+        width: 100%;
+        height: 100%;
+        background: #000000a0;
+        TouchArea {
+            clicked => {
+                show_assignment = false;
+            }
+        }
+
         SourceAssignmentPopup {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
             ndi_list: ndi_sources;
             cam_list: local_cameras;
             built_in_list: builtin_cameras;
@@ -653,6 +1350,58 @@ export component AppWindow inherits Window {
             }
             close => {
                 show_assignment = false;
+            }
+        }
+    }
+
+    if show_layer_settings: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000a0;
+        TouchArea {
+            clicked => {
+                show_layer_settings = false;
+            }
+        }
+
+        MultiLayerManager {
+            z: 100;
+            visible: show_layer_settings;
+            pvw_image: pvw_image;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            ndi_list: ndi_sources;
+            cam_list: local_cameras;
+            built_in_list: builtin_cameras;
+            source_name <=> layer_settings_source;
+            pos_x <=> layer_settings_pos_x;
+            pos_y <=> layer_settings_pos_y;
+            scale_x <=> layer_settings_scale_x;
+            scale_y <=> layer_settings_scale_y;
+            layer_opacity <=> layer_settings_opacity;
+            active_mlp_idx: layer_settings_target_id; // Use target_id for active_mlp_idx
+            slots_active: (layer_settings_target_id == 0) ? usk1_active_slots : (layer_settings_target_id == 1) ? usk2_active_slots : (layer_settings_target_id == 2) ? mlp1_active_slots : (layer_settings_target_id == 3) ? mlp2_active_slots : mlp3_active_slots;
+
+            select_mlp(id) => {
+                open_layer_settings(id);
+            }
+            select_slot(t_id, s_id) => {
+                select_slot(t_id, s_id);
+            }
+            apply(src, px, py, sx, sy, op) => {
+                apply_layer_settings(layer_settings_target_id, self.selected_slot_id, src, px, py, sx, sy, op);
+            }
+            live_update(s_id, src, px, py, sx, sy, op) => {
+                live_update(layer_settings_target_id, s_id, src, px, py, sx, sy, op);
+            }
+            apply_preset(id) => {
+                apply_preset(id);
+            }
+            assign_cam_to_slot(m_id, s_id, c_id) => {
+                root.assign_cam_to_slot(m_id, s_id, c_id);
+            }
+            close => {
+                show_layer_settings = false;
             }
         }
     }

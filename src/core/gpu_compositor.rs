@@ -1,6 +1,32 @@
 use std::sync::Arc;
 use crate::core::gpu_context::GpuContext;
 use crate::core::frame::{VideoFrame, PixelFormat};
+use wgpu::util::DeviceExt;
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct LayerUniform {
+    pub pos: [f32; 2],
+    pub scale: [f32; 2],
+    pub opacity: f32,
+    pub _padding: [f32; 3],
+}
+
+impl Default for LayerUniform {
+    fn default() -> Self {
+        Self {
+            pos: [-1.0, 1.0], // Top-left NDC
+            scale: [2.0, 2.0], // Full screen NDC
+            opacity: 1.0,
+            _padding: [0.0; 3],
+        }
+    }
+}
+
+pub struct GpuLayer {
+    pub frame: Arc<VideoFrame>,
+    pub settings: LayerUniform,
+}
 
 pub struct GpuCompositor {
     ctx: Arc<GpuContext>,
@@ -37,6 +63,16 @@ impl GpuCompositor {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
                     count: None,
                 },
             ],
@@ -159,7 +195,7 @@ impl GpuCompositor {
         }
     }
 
-    pub fn compose(&self, frames: &[Arc<VideoFrame>]) -> Vec<u8> {
+    pub fn compose(&self, layers: &[GpuLayer]) -> Vec<u8> {
         let mut encoder = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         
         {
@@ -178,8 +214,8 @@ impl GpuCompositor {
                 occlusion_query_set: None,
             });
 
-            for frame in frames {
-                self.draw_frame(&mut render_pass, frame);
+            for layer in layers {
+                self.draw_layer(&mut render_pass, layer);
             }
         }
 
@@ -228,7 +264,8 @@ impl GpuCompositor {
         }
     }
 
-    fn draw_frame<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>, frame: &VideoFrame) {
+    fn draw_layer<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>, layer: &GpuLayer) {
+        let frame = &layer.frame;
         let (format, width) = match frame.format {
             PixelFormat::Uyvy => (wgpu::TextureFormat::Rgba8Unorm, frame.width / 2),
             _ => (wgpu::TextureFormat::Rgba8Unorm, frame.width),
@@ -257,13 +294,18 @@ impl GpuCompositor {
             &frame.data,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(width * match frame.format {
-                    PixelFormat::Uyvy => 4, // UYVY is 2 bytes per pixel, but we map it as 4 bytes for the shader
-                    _ => 4,
-                }),
+                bytes_per_row: Some(width * 4),
                 rows_per_image: None,
             },
             wgpu::Extent3d { width, height: frame.height, depth_or_array_layers: 1 },
+        );
+
+        let uniform_buffer = self.ctx.device.create_buffer_init(
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("Layer Uniform Buffer"),
+                contents: bytemuck::cast_slice(&[layer.settings]),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            }
         );
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -272,6 +314,7 @@ impl GpuCompositor {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: uniform_buffer.as_entire_binding() },
             ],
             label: None,
         });
