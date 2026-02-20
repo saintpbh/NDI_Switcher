@@ -98,12 +98,19 @@ component BusButton {
         }
 
         TouchArea {
-            clicked => {
-                clicked();
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.right || (event.button == PointerEventButton.left && event.modifiers.alt)) {
+                    // Right click or Option + Left click
+                    right_clicked();
+                } else if (event.button == PointerEventButton.left) {
+                    clicked();
+                }
             }
             mouse-cursor: pointer;
         }
     }
+
+    callback right_clicked();
 }
 
 component ActionButton {
@@ -184,6 +191,114 @@ export component ProgramWindow inherits Window {
     }
 }
 
+component SourceAssignmentPopup {
+    in property <[string]> ndi_list;
+    in property <[string]> cam_list; // Other cameras
+    in property <[string]> built_in_list; // Built-in cameras
+    in-out property <int> active_tab: 0;
+    in property <int> target_cam_index;
+    callback select_source(string, int); // name, cam_index
+    callback close();
+
+    Rectangle {
+        background: #1c1c1e;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #38383a;
+        width: 400px;
+        height: 500px;
+
+        VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: "CAM " + (target_cam_index + 1) + " ASSIGNMENT";
+                    color: #fff;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+
+                ActionButton {
+                    text: "✕";
+                    btn_width: 30px;
+                    clicked => {
+                        close();
+                    }
+                }
+            }
+
+            // Tabs
+            HorizontalLayout {
+                spacing: 4px;
+                height: 32px;
+                ActionButton {
+                    text: "NDI";
+                    primary: active_tab == 0;
+                    btn_width: 120px;
+                    clicked => {
+                        active_tab = 0;
+                    }
+                }
+
+                ActionButton {
+                    text: "CAMERAS";
+                    primary: active_tab == 1;
+                    btn_width: 120px;
+                    clicked => {
+                        active_tab = 1;
+                    }
+                }
+
+                ActionButton {
+                    text: "BUILT-IN";
+                    primary: active_tab == 2;
+                    btn_width: 120px;
+                    clicked => {
+                        active_tab = 2;
+                    }
+                }
+            }
+
+            // List
+            Rectangle {
+                background: #000;
+                border-radius: 6px;
+                clip: true;
+                ListView {
+                    for src in (active_tab == 0 ? ndi_list : (active_tab == 1 ? cam_list : built_in_list)): Rectangle {
+                        height: 40px;
+                        background: ta.has-hover ? #2c2c2e : transparent;
+                        Text {
+                            x: 12px;
+                            text: src;
+                            color: #fff;
+                            font-size: 13px;
+                            vertical-alignment: center;
+                        }
+
+                        ta := TouchArea {
+                            clicked => {
+                                select_source(src, target_cam_index);
+                                close();
+                            }
+                        }
+
+                        Rectangle {
+                            y: parent.height - 1px;
+                            height: 1px;
+                            background: #38383a;
+                            width: 100%;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "NDI SWITCHER PRO";
     width: 1100px;
@@ -207,6 +322,12 @@ export component AppWindow inherits Window {
     in property <bool> output_hdmi: true;
     in property <bool> output_decklink: false;
     in property <bool> external_pgm_visible: true;
+
+    // Assignment Popup State
+    in property <[string]> local_cameras: [];
+    in property <[string]> builtin_cameras: [];
+    property <bool> show_assignment: false;
+    property <int> assignment_target: 0;
     
     // Resource Monitor Properties
     in property <float> cpu_load: 0;
@@ -220,7 +341,7 @@ export component AppWindow inherits Window {
     callback select_pvw(int);
     callback refresh_sources(string);
     callback toggle_dsk();
-    callback assign_source(string);
+    callback assign_source(string, int);
     callback toggle_output(string);
     callback toggle_external_pgm();
 
@@ -316,6 +437,10 @@ export component AppWindow inherits Window {
                             clicked => {
                                 select_pgm(i);
                             }
+                            right_clicked => {
+                                assignment_target = i;
+                                show_assignment = true;
+                            }
                         }
                     }
                 }
@@ -341,12 +466,16 @@ export component AppWindow inherits Window {
                             clicked => {
                                 select_pvw(i);
                             }
+                            right_clicked => {
+                                assignment_target = i;
+                                show_assignment = true;
+                            }
                         }
                     }
                 }
             }
 
-            // Right: Sources
+            // Right: Control Center
             Rectangle {
                 width: 300px;
                 background: #111;
@@ -356,67 +485,67 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 12px;
                     spacing: 10px;
-                    HorizontalLayout {
-                        alignment: space-between;
-                        Text {
-                            text: "NDI SOURCES";
-                            color: #fff;
-                            font-size: 13px;
-                            font-weight: 800;
-                            vertical-alignment: center;
-                        }
-
-                        Button {
-                            text: "Refresh";
-                            max-width: 70px;
-                            clicked => {
-                                refresh_sources(ndi_group);
-                            }
-                        }
+                    Text {
+                        text: "CONTROL CENTER";
+                        color: #fff;
+                        font-size: 13px;
+                        font-weight: 800;
                     }
 
-                    LineEdit {
-                        text <=> ndi_group;
-                        placeholder-text: "Group Name";
-                        height: 30px;
+                    // USK/DSK/MLP Buttons
+                    VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ActionButton {
+                                text: "USK 1";
+                                btn_width: 135px;
+                            }
+
+                            ActionButton {
+                                text: "USK 2";
+                                btn_width: 135px;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ActionButton {
+                                text: "MLP 1";
+                                btn_width: 135px;
+                            }
+
+                            ActionButton {
+                                text: "MLP 2";
+                                btn_width: 135px;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            ActionButton {
+                                text: "MLP 3";
+                                btn_width: 135px;
+                            }
+
+                            ActionButton {
+                                text: "SETTINGS";
+                                btn_width: 135px;
+                            }
+                        }
                     }
 
                     Rectangle {
-                        background: #000;
                         vertical-stretch: 1;
-                        border-radius: 4px;
-                        border-width: 1px;
-                        border-color: #222;
-                        clip: true;
-                        ListView {
-                            for src in ndi_sources: Rectangle {
-                                height: 36px;
-                                background: touch-item.has-hover ? #222 : transparent;
-                                Text {
-                                    x: 10px;
-                                    width: parent.width - 20px;
-                                    height: 100%;
-                                    text: src;
-                                    color: #ffffff;
-                                    font-size: 12px;
-                                    font-weight: 500;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
+                    } // Spacer
 
-                                touch-item := TouchArea {
-                                    clicked => {
-                                        assign_source(src);
-                                    }
-                                }
-
-                                Rectangle {
-                                    y: parent.height - 1px;
-                                    height: 1px;
-                                    background: #222;
-                                    width: 100%;
-                                }
-                            }
+                    ActionButton {
+                        text: "ASSIGN CURRENT PVW";
+                        primary: true;
+                        btn_width: 276px;
+                        clicked => {
+                            assignment_target = pvw_index;
+                            show_assignment = true;
                         }
                     }
                 }
@@ -507,6 +636,23 @@ export component AppWindow inherits Window {
                     }
                     btn_width: 90px;
                 }
+            }
+        }
+    }
+
+    // Overlay Popup
+    if show_assignment: Rectangle {
+        background: #00000088;
+        SourceAssignmentPopup {
+            ndi_list: ndi_sources;
+            cam_list: local_cameras;
+            built_in_list: builtin_cameras;
+            target_cam_index: assignment_target;
+            select_source(name, idx) => {
+                assign_source(name, idx);
+            }
+            close => {
+                show_assignment = false;
             }
         }
     }

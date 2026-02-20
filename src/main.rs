@@ -5,6 +5,9 @@ pub mod core;
 pub mod inputs;
 pub mod outputs;
 
+use nokhwa::utils::ApiBackend;
+use nokhwa::query;
+
 use std::sync::Arc;
 
 #[tokio::main]
@@ -94,18 +97,38 @@ async fn main() -> Result<(), slint::PlatformError> {
     let model = std::rc::Rc::new(slint::VecModel::from(names));
     ui.set_ndi_sources(model.into());
 
+    // Camera enumeration
+    let devices = query(ApiBackend::Auto).unwrap_or_default();
+    let mut local_cams = Vec::new();
+    let mut builtin_cams = Vec::new();
+    
+    for dev in devices {
+        let name = dev.human_name();
+        if name.contains("FaceTime") || name.contains("Built-in") {
+            builtin_cams.push(slint::SharedString::from(name));
+        } else {
+            local_cams.push(slint::SharedString::from(name));
+        }
+    }
+    
+    ui.set_local_cameras(std::rc::Rc::new(slint::VecModel::from(local_cams)).into());
+    ui.set_builtin_cameras(std::rc::Rc::new(slint::VecModel::from(builtin_cams)).into());
+
     // Source assignment
     ui.on_assign_source({
         let ui_handle = ui.as_weak();
         let cameras_rc = cameras.clone();
         let names_rc = cam_names.clone();
-        move |source_name| {
+        move |source_name, target_idx| {
             if let Some(ui) = ui_handle.upgrade() {
-                let pvw_idx = ui.get_pvw_index() as usize;
-                println!("Assigning {} to CAM {}", source_name, pvw_idx + 1);
+                let idx = target_idx as usize;
+                if idx >= 8 { return; }
+                
+                println!("Assigning {} to CAM {}", source_name, idx + 1);
                 
                 // Create async receiver for background capture
-                cameras_rc.borrow_mut()[pvw_idx] = inputs::ndi::AsyncNdiReceiver::new(&source_name);
+                // Note: For now we default to NDI, but we'll expand this for local cameras
+                cameras_rc.borrow_mut()[idx] = inputs::ndi::AsyncNdiReceiver::new(&source_name);
                 
                 let mut names = names_rc.borrow_mut();
                 let display_name = if source_name.chars().count() > 15 {
@@ -113,13 +136,13 @@ async fn main() -> Result<(), slint::PlatformError> {
                 } else {
                     source_name.to_string()
                 };
-                names[pvw_idx] = display_name;
+                names[idx] = display_name;
                 
                 let slint_names: Vec<slint::SharedString> = names.iter().map(|s| s.clone().into()).collect();
                 ui.set_cam_names(std::rc::Rc::new(slint::VecModel::from(slint_names)).into());
 
                 let mut active_flags: Vec<bool> = ui.get_cam_active().iter().collect();
-                active_flags[pvw_idx] = true;
+                active_flags[idx] = true;
                 ui.set_cam_active(std::rc::Rc::new(slint::VecModel::from(active_flags)).into());
             }
         }
