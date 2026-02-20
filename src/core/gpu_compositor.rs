@@ -39,11 +39,18 @@ pub struct GpuCompositor {
     sampler: wgpu::Sampler,
     bind_group_layout: wgpu::BindGroupLayout,
     
-    // Result texture
+    // Result textures and staging buffers for double-buffering
     output_texture: wgpu::Texture,
     output_view: wgpu::TextureView,
-    staging_buffer: wgpu::Buffer,
+    staging_buffers: [wgpu::Buffer; 2],
+    active_buffer_idx: std::cell::Cell<usize>,
     padded_width: u32,
+    
+    // Mapping state tracking for each staging buffer
+    buffer_mapped_flags: [std::sync::Arc<std::sync::atomic::AtomicBool>; 2],
+    
+    // Cache for the last completed read to support 1-frame latency async readback
+    last_read_data: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 impl GpuCompositor {
@@ -179,8 +186,16 @@ impl GpuCompositor {
         let bytes_per_pixel = 4;
         let padded_width = (width as f32 / 64.0).ceil() as u32 * 64;
         let buffer_size = (padded_width * height * bytes_per_pixel) as wgpu::BufferAddress;
-        let staging_buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Staging Buffer"),
+        
+        let staging_buffer_a = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Staging Buffer A"),
+            size: buffer_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let staging_buffer_b = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Staging Buffer B"),
             size: buffer_size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
@@ -194,8 +209,14 @@ impl GpuCompositor {
             bind_group_layout,
             output_texture,
             output_view,
-            staging_buffer,
+            staging_buffers: [staging_buffer_a, staging_buffer_b],
+            active_buffer_idx: std::cell::Cell::new(0),
             padded_width,
+            buffer_mapped_flags: [
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            ],
+            last_read_data: std::sync::Arc::new(std::sync::Mutex::new(vec![0; (width * height * 4) as usize])),
         }
     }
 
@@ -223,9 +244,18 @@ impl GpuCompositor {
             }
         }
 
-        // Copy back to CPU
+        // 1. Copy current render to the ACTIVE staging buffer
         let bytes_per_pixel = 4;
+        let current_buf_idx = self.active_buffer_idx.get();
+        let staging_buffer_ref = &self.staging_buffers[current_buf_idx];
+        let mapped_flag = &self.buffer_mapped_flags[current_buf_idx];
         
+        // Safety unmap ONLY IF the flag is true. This prevents both "still mapped" and "not mapped" panics.
+        if mapped_flag.load(std::sync::atomic::Ordering::SeqCst) {
+            staging_buffer_ref.unmap();
+            mapped_flag.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.output_texture,
@@ -234,7 +264,7 @@ impl GpuCompositor {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &self.staging_buffer,
+                buffer: staging_buffer_ref,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(self.padded_width * bytes_per_pixel),
@@ -246,26 +276,50 @@ impl GpuCompositor {
 
         self.ctx.queue.submit(Some(encoder.finish()));
 
-        // Map and extract data
-        let buffer_slice = self.staging_buffer.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        buffer_slice.map_async(wgpu::MapMode::Read, move |v| tx.send(v).unwrap());
-        self.ctx.device.poll(wgpu::Maintain::Wait);
-        
-        if let Ok(Ok(())) = rx.recv() {
-            let data = buffer_slice.get_mapped_range();
-            let mut result = Vec::with_capacity((self.output_texture.width() * self.output_texture.height() * 4) as usize);
-            
-            // Remove padding
-            for row in data.chunks_exact((self.padded_width * bytes_per_pixel) as usize) {
-                result.extend_from_slice(&row[.. (self.output_texture.width() * bytes_per_pixel) as usize]);
+        // 2. Start asynchronous mapping for the buffer we just copied to
+        let target_buffer = self.staging_buffers[current_buf_idx].clone();
+        let last_data_clone = self.last_read_data.clone();
+        let padded_w = self.padded_width;
+        let output_w = self.output_texture.width();
+        let output_h = self.output_texture.height();
+        let mapped_flag_clone = mapped_flag.clone();
+
+        // Mark as mapped BEFORE starting the async call
+        mapped_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+
+        let buffer_for_map = target_buffer.clone();
+        buffer_for_map.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            if let Ok(()) = result {
+                let data = target_buffer.slice(..).get_mapped_range();
+                let mut p_result = Vec::with_capacity((output_w * output_h * bytes_per_pixel) as usize);
+                
+                if padded_w == output_w {
+                    p_result.extend_from_slice(&data[..(output_w * output_h * bytes_per_pixel) as usize]);
+                } else {
+                    for row in data.chunks_exact((padded_w * bytes_per_pixel) as usize) {
+                        p_result.extend_from_slice(&row[.. (output_w * bytes_per_pixel) as usize]);
+                    }
+                }
+                
+                let mut lock = last_data_clone.lock().unwrap();
+                *lock = p_result;
+                drop(data);
+                target_buffer.unmap();
+                mapped_flag_clone.store(false, std::sync::atomic::Ordering::SeqCst);
+            } else {
+                mapped_flag_clone.store(false, std::sync::atomic::Ordering::SeqCst);
             }
-            drop(data);
-            self.staging_buffer.unmap();
-            result
-        } else {
-            vec![0; (self.output_texture.width() * self.output_texture.height() * 4) as usize]
-        }
+        });
+
+        // Toggle buffer for next time
+        self.active_buffer_idx.set((current_buf_idx + 1) % 2);
+        
+        // We MUST poll the device to ensure the callbacks are eventually called.
+        self.ctx.device.poll(wgpu::Maintain::Poll);
+
+        // 3. Return the LATEST available data from previous frames
+        let lock = self.last_read_data.lock().unwrap();
+        lock.clone()
     }
 
     fn draw_layer<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>, layer: &GpuLayer) {

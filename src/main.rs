@@ -15,9 +15,11 @@ use crate::core::{GpuLayer, LayerUniform};
 async fn main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     
-    // Initialize GPU Context
+    // Initialize GPU Context and dedicated compositors for each bus
     let gpu_ctx = Arc::new(core::gpu_context::GpuContext::new().await.expect("Failed to initialize GPU context"));
-    let gpu_compositor = Arc::new(core::gpu_compositor::GpuCompositor::new(gpu_ctx.clone(), 1920, 1080));
+    let pgm_gpu_comp = Arc::new(core::gpu_compositor::GpuCompositor::new(gpu_ctx.clone(), 1920, 1080));
+    let pvw_gpu_comp = Arc::new(core::gpu_compositor::GpuCompositor::new(gpu_ctx.clone(), 1920, 1080));
+    let ui_gpu_comp = Arc::new(core::gpu_compositor::GpuCompositor::new(gpu_ctx.clone(), 1920, 1080));
 
     // Resource Monitoring Setup
     let mut sys = sysinfo::System::new_all();
@@ -640,7 +642,9 @@ async fn main() -> Result<(), slint::PlatformError> {
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(16), {
         let mlps_rc = mlps_state.clone();
         let black_frame = black_frame.clone();
-        let gpu_comp = gpu_compositor.clone();
+        let pgm_gpu_comp = pgm_gpu_comp.clone();
+        let pvw_gpu_comp = pvw_gpu_comp.clone();
+        let ui_gpu_comp = ui_gpu_comp.clone();
         let cam_names_rc = cam_names.clone();
         let pgm_vis_rc = pgm_layer_vis.clone();
         let pvw_vis_rc = pvw_layer_vis.clone();
@@ -689,7 +693,7 @@ async fn main() -> Result<(), slint::PlatformError> {
                             stack.push(GpuLayer { frame, settings: slot.settings });
                         }
                         
-                        let data = gpu_comp.compose(&stack);
+                        let data = ui_gpu_comp.compose(&stack);
                         mlp_frames.push(Arc::new(core::frame::VideoFrame {
                             width: 1920, height: 1080, format: core::frame::PixelFormat::Rgba, data
                         }));
@@ -798,8 +802,8 @@ async fn main() -> Result<(), slint::PlatformError> {
                     });
                 }
 
-                let pgm_data = gpu_comp.compose(&pgm_stack);
-                let pvw_data = gpu_comp.compose(&pvw_stack);
+                let pgm_data = pgm_gpu_comp.compose(&pgm_stack);
+                let pvw_data = pvw_gpu_comp.compose(&pvw_stack);
 
                 // Update UI Display
                 let pvw_img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
@@ -840,7 +844,7 @@ async fn main() -> Result<(), slint::PlatformError> {
                 if ui.get_output_ndi() {
                     let sender_lock = ndi_send_rc.borrow();
                     if let Some(ref sender) = *sender_lock { 
-                        sender.send_frame(&comp.pgm_frame); 
+                        sender.send_frame(comp.pgm_frame.clone()); 
                     } else {
                         // Attempt to re-initialize if it failed earlier
                         drop(sender_lock);
