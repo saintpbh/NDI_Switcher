@@ -1,10 +1,9 @@
 use std::sync::Arc;
 use crate::core::gpu_context::GpuContext;
 use crate::core::frame::{VideoFrame, PixelFormat};
-use wgpu::util::DeviceExt;
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, serde::Serialize, serde::Deserialize)]
 pub struct LayerUniform {
     pub pos: [f32; 2],
     pub scale: [f32; 2],
@@ -32,6 +31,16 @@ pub struct GpuLayer {
     pub settings: LayerUniform,
 }
 
+pub struct GpuLayerResources {
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    pub uniform_buffer: wgpu::Buffer,
+    pub bind_group: wgpu::BindGroup,
+    pub width: u32,
+    pub height: u32,
+    pub format: PixelFormat,
+}
+
 pub struct GpuCompositor {
     ctx: Arc<GpuContext>,
     render_pipeline: wgpu::RenderPipeline,
@@ -50,7 +59,10 @@ pub struct GpuCompositor {
     buffer_mapped_flags: [std::sync::Arc<std::sync::atomic::AtomicBool>; 2],
     
     // Cache for the last completed read to support 1-frame latency async readback
-    last_read_data: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    last_read_data: std::sync::Arc<std::sync::Mutex<crate::core::frame::PooledBuffer>>,
+
+    // Per-layer pool to avoid per-frame allocations
+    layer_resources: std::cell::RefCell<Vec<GpuLayerResources>>,
 }
 
 impl GpuCompositor {
@@ -216,11 +228,12 @@ impl GpuCompositor {
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
                 std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             ],
-            last_read_data: std::sync::Arc::new(std::sync::Mutex::new(vec![0; (width * height * 4) as usize])),
+            last_read_data: std::sync::Arc::new(std::sync::Mutex::new(crate::core::frame::PooledBuffer::new((width * height * 4) as usize))),
+            layer_resources: std::cell::RefCell::new(Vec::new()),
         }
     }
 
-    pub fn compose(&self, layers: &[GpuLayer]) -> Vec<u8> {
+    pub fn compose(&self, layers: &[GpuLayer]) -> crate::core::frame::PooledBuffer {
         let mut encoder = self.ctx.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         
         {
@@ -238,9 +251,10 @@ impl GpuCompositor {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-
-            for layer in layers {
-                self.draw_layer(&mut render_pass, layer);
+            
+            // Resources are managed lazily in draw_layer
+            for (i, layer) in layers.iter().enumerate() {
+                self.draw_layer(&mut render_pass, i, layer);
             }
         }
 
@@ -291,13 +305,15 @@ impl GpuCompositor {
         buffer_for_map.slice(..).map_async(wgpu::MapMode::Read, move |result| {
             if let Ok(()) = result {
                 let data = target_buffer.slice(..).get_mapped_range();
-                let mut p_result = Vec::with_capacity((output_w * output_h * bytes_per_pixel) as usize);
+                let mut p_result = crate::core::frame::PooledBuffer::new((output_w * output_h * bytes_per_pixel) as usize);
                 
                 if padded_w == output_w {
-                    p_result.extend_from_slice(&data[..(output_w * output_h * bytes_per_pixel) as usize]);
+                    p_result.0.copy_from_slice(&data[..(output_w * output_h * bytes_per_pixel) as usize]);
                 } else {
-                    for row in data.chunks_exact((padded_w * bytes_per_pixel) as usize) {
-                        p_result.extend_from_slice(&row[.. (output_w * bytes_per_pixel) as usize]);
+                    for (i, row) in data.chunks_exact((padded_w * bytes_per_pixel) as usize).enumerate() {
+                        let dst_start = i * (output_w * bytes_per_pixel) as usize;
+                        let dst_end = dst_start + (output_w * bytes_per_pixel) as usize;
+                        p_result.0[dst_start..dst_end].copy_from_slice(&row[.. (output_w * bytes_per_pixel) as usize]);
                     }
                 }
                 
@@ -322,29 +338,95 @@ impl GpuCompositor {
         lock.clone()
     }
 
-    fn draw_layer<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>, layer: &GpuLayer) {
+    fn draw_layer<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>, idx: usize, layer: &GpuLayer) {
         let frame = &layer.frame;
         let (format, width) = match frame.format {
             PixelFormat::Uyvy => (wgpu::TextureFormat::Rgba8Unorm, frame.width / 2),
             _ => (wgpu::TextureFormat::Rgba8Unorm, frame.width),
         };
 
-        let texture = self.ctx.device.create_texture(
-            &wgpu::TextureDescriptor {
+        let mut resources_vec = self.layer_resources.borrow_mut();
+        
+        // Ensure lazy allocation of resource slot
+        while resources_vec.len() <= idx {
+            // We create a dummy/initial set of resources if missing
+            // This avoids complex Option nesting in the loop
+            let temp_texture = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
-                size: wgpu::Extent3d { width, height: frame.height, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format,
+                format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
-            },
-        );
+            });
+            let temp_view = temp_texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let temp_buffer = self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: std::mem::size_of::<LayerUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let temp_bind_group = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&temp_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: temp_buffer.as_entire_binding() },
+                ],
+                label: None,
+            });
+            
+            resources_vec.push(GpuLayerResources {
+                texture: temp_texture,
+                view: temp_view,
+                uniform_buffer: temp_buffer,
+                bind_group: temp_bind_group,
+                width: 0, // Force update on first use
+                height: 0,
+                format: PixelFormat::Rgba,
+            });
+        }
 
+        let res = &mut resources_vec[idx];
+
+        // 1. Check if texture needs recreation (resolution or format change)
+        if res.width != width || res.height != frame.height || res.format != frame.format {
+            res.texture = self.ctx.device.create_texture(
+                &wgpu::TextureDescriptor {
+                    label: Some(&format!("Layer {} Texture", idx)),
+                    size: wgpu::Extent3d { width, height: frame.height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                },
+            );
+            res.view = res.texture.create_view(&wgpu::TextureViewDescriptor::default());
+            
+            // Re-create bind group because the view changed
+            res.bind_group = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &self.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&res.view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 2, resource: res.uniform_buffer.as_entire_binding() },
+                ],
+                label: None,
+            });
+            
+            res.width = width;
+            res.height = frame.height;
+            res.format = frame.format.clone();
+        }
+
+        // 2. Update Texture Data
         self.ctx.queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture: &texture,
+                texture: &res.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -358,25 +440,10 @@ impl GpuCompositor {
             wgpu::Extent3d { width, height: frame.height, depth_or_array_layers: 1 },
         );
 
-        let uniform_buffer = self.ctx.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("Layer Uniform Buffer"),
-                contents: bytemuck::cast_slice(&[layer.settings]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            }
-        );
+        // 3. Update Uniform Buffer
+        self.ctx.queue.write_buffer(&res.uniform_buffer, 0, bytemuck::cast_slice(&[layer.settings]));
 
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            layout: &self.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                wgpu::BindGroupEntry { binding: 2, resource: uniform_buffer.as_entire_binding() },
-            ],
-            label: None,
-        });
-
+        // 4. Draw
         let pipeline = if matches!(frame.format, PixelFormat::Uyvy) {
             &self.uyvy_pipeline
         } else {
@@ -384,7 +451,7 @@ impl GpuCompositor {
         };
 
         render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &bind_group, &[]);
+        render_pass.set_bind_group(0, &res.bind_group, &[]);
         render_pass.draw(0..4, 0..1);
     }
 }

@@ -17,7 +17,13 @@ impl NdiSender {
         // Spawn a dedicated thread for NDI sending
         thread::spawn(move || {
             unsafe {
-                let name_cstr = CString::new(name_owned).unwrap();
+                let name_cstr = match CString::new(name_owned.clone()) {
+                    Ok(c) => c,
+                    Err(_) => {
+                        eprintln!("CRITICAL: Invalid NDI sender name '{}'", name_owned);
+                        return;
+                    }
+                };
                 let mut create_settings: NDIlib_send_create_t = std::mem::zeroed();
                 create_settings.p_ndi_name = name_cstr.as_ptr();
                 create_settings.clock_video = true;

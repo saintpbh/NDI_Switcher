@@ -34,6 +34,7 @@ impl Compositor {
                     height: base_pgm.height,
                     format: PixelFormat::Rgba,
                     data: base_pgm.to_rgba8(),
+                    timestamp: base_pgm.timestamp,
                 }
             };
 
@@ -45,6 +46,7 @@ impl Compositor {
                     height: base_pvw.height,
                     format: PixelFormat::Rgba,
                     data: base_pvw.to_rgba8(),
+                    timestamp: base_pvw.timestamp,
                 }
             };
             

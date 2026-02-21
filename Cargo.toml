@@ -16,6 +16,10 @@ sysinfo = "0.33"
 wgpu = "24.0"
 bytemuck = { version = "1.16", features = ["derive"] }
 nokhwa = { version = "0.10", features = ["input-native"] }
+chrono = "0.4"
+lazy_static = "1.4"
+objc2 = "0.6.3"
+objc2-foundation = "0.3.2"
 
 [build-dependencies]
 slint-build = "1.9.1"

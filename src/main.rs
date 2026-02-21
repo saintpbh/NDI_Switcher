@@ -9,10 +9,17 @@ use nokhwa::utils::ApiBackend;
 use nokhwa::query;
 
 use std::sync::Arc;
+use std::time::Instant;
+use std::io::Write;
 use crate::core::{GpuLayer, LayerUniform};
 
+fn main() -> Result<(), slint::PlatformError> {
+    env_logger::init();
+    async_main()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), slint::PlatformError> {
+async fn async_main() -> Result<(), slint::PlatformError> {
     let ui = AppWindow::new()?;
     
     // Initialize GPU Context and dedicated compositors for each bus
@@ -58,60 +65,151 @@ async fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    // Aging Test Logger (Every 60s to file)
+    let aging_stats_timer = slint::Timer::default();
+    aging_stats_timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(60), {
+        move || {
+            let mut sys = sysinfo::System::new_all();
+            sys.refresh_memory();
+            sys.refresh_cpu_all();
+            let total_mem = sys.total_memory();
+            let used_mem = sys.used_memory();
+            let cpu_load = sys.global_cpu_usage();
+            
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("aging_test.log") 
+            {
+                let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+                let log_line = format!(
+                    "[{}] RAM: {}/{} MB ({:.2}%), CPU: {:.2}%\n",
+                    timestamp,
+                    used_mem / 1024 / 1024,
+                    total_mem / 1024 / 1024,
+                    (used_mem as f32 / total_mem as f32) * 100.0,
+                    cpu_load
+                );
+                let _ = file.write_all(log_line.as_bytes());
+            }
+        }
+    });
+
     let pgm_window = ProgramWindow::new()?;
     pgm_window.show()?;
 
-    #[derive(Clone)]
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct LayerState {
         source_name: String,
         settings: LayerUniform,
         active: bool,
     }
 
-    #[derive(Clone)]
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
     struct MlpInstance {
         preset_id: i32,
         slots: Vec<LayerState>, // Up to 5 slots per MLP
     }
 
-    let mlps_state = std::rc::Rc::new(std::cell::RefCell::new(vec![
-        MlpInstance { 
-            preset_id: 0, 
-            slots: (0..5).map(|i| LayerState { 
-                source_name: format!("CAM {}", i + 1), 
-                settings: LayerUniform { 
-                    pos: [0.0, 0.0], 
-                    scale: [2.0, 2.0], 
-                    crop: [0.0; 4], 
-                    zoom: 1.0, 
-                    opacity: 1.0, 
-                    _padding: [0.0; 2] 
-                }, 
-                active: true 
-            }).collect() 
-        }; 3
-    ]));
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct AppState {
+        pgm_index: i32,
+        pvw_index: i32,
+        mlps: Vec<MlpInstance>,
+        global_layers: Vec<LayerState>,
+        cam_names: Vec<String>,
+    }
+
+    let save_session = |state: &AppState| {
+        if let Ok(json) = serde_json::to_string_pretty(state) {
+            let _ = std::fs::write("session.json", json);
+        }
+    };
+
+    let load_session = || -> Option<AppState> {
+        let data = std::fs::read_to_string("session.json").ok()?;
+        serde_json::from_str(&data).ok()
+    };
+
+    let session = load_session();
+
+    let mlps_state = std::rc::Rc::new(std::cell::RefCell::new(
+        session.as_ref().map(|s| s.mlps.clone()).unwrap_or_else(|| {
+            vec![
+                MlpInstance { 
+                    preset_id: 0, 
+                    slots: (0..5).map(|i| LayerState { 
+                        source_name: format!("CAM {}", i + 1), 
+                        settings: LayerUniform::default(), 
+                        active: true 
+                    }).collect() 
+                }; 3
+            ]
+        })
+    ));
     
     let active_mlp_idx = std::rc::Rc::new(std::cell::RefCell::new(0usize));
+    let transition_start = std::rc::Rc::new(std::cell::RefCell::new(None::<Instant>));
     
     // Global Layers (for main bus overlays)
-    let global_layers_state = std::rc::Rc::new(std::cell::RefCell::new(vec![
-        LayerState { 
-            source_name: "".into(), 
-            settings: LayerUniform { 
-                pos: [0.0, 0.0], 
-                scale: [2.0, 2.0], 
-                crop: [0.0; 4], 
-                zoom: 1.0, 
-                opacity: 1.0, 
-                _padding: [0.0; 2] 
-            }, 
-            active: false 
-        }; 5
-    ]));
+    let global_layers_state = std::rc::Rc::new(std::cell::RefCell::new(
+        session.as_ref().map(|s| s.global_layers.clone()).unwrap_or_else(|| {
+            vec![
+                LayerState { 
+                    source_name: "".into(), 
+                    settings: LayerUniform::default(), 
+                    active: false 
+                }; 5
+            ]
+        })
+    ));
+
+    if let Some(s) = &session {
+        ui.set_pgm_index(s.pgm_index);
+        ui.set_pvw_index(s.pvw_index);
+    }
 
     let cameras = std::rc::Rc::new(std::cell::RefCell::new((0..8).map(|_| None::<inputs::ndi::AsyncNdiReceiver>).collect::<Vec<_>>()));
     let cam_names = std::rc::Rc::new(std::cell::RefCell::new(vec!["NO SOURCE".to_string(); 8]));
+
+    // Helper to save all persistent state
+    let sync_and_save = {
+        let ui_handle = ui.as_weak();
+        let mlps_rc = mlps_state.clone();
+        let global_layers_rc = global_layers_state.clone();
+        let names_rc = cam_names.clone();
+        move || {
+            if let Some(ui) = ui_handle.upgrade() {
+                let state = AppState {
+                    pgm_index: ui.get_pgm_index(),
+                    pvw_index: ui.get_pvw_index(),
+                    mlps: mlps_rc.borrow().clone(),
+                    global_layers: global_layers_rc.borrow().clone(),
+                    cam_names: names_rc.borrow().clone(),
+                };
+                save_session(&state);
+            }
+        }
+    };
+
+    // Restore sources if session exists
+    if let Some(s) = &session {
+        let mut names = cam_names.borrow_mut();
+        let mut cams = cameras.borrow_mut();
+        for (i, name) in s.cam_names.iter().enumerate().take(8) {
+            names[i] = name.clone();
+            if !name.is_empty() && name != "NO SOURCE" && !name.starts_with("MLP ") {
+                cams[i] = inputs::ndi::AsyncNdiReceiver::new(name);
+            }
+        }
+        
+        let slint_names: Vec<slint::SharedString> = names.iter().map(|s| s.clone().into()).collect();
+        ui.set_cam_names(std::rc::Rc::new(slint::VecModel::from(slint_names)).into());
+        
+        // Update cam active status in UI
+        let active_flags: Vec<bool> = cams.iter().map(|c| c.is_some()).collect();
+        ui.set_cam_active(std::rc::Rc::new(slint::VecModel::from(active_flags)).into());
+    }
 
     // Layer Visibility States (independent for PGM and PVW)
     let pgm_layer_vis = std::rc::Rc::new(std::cell::RefCell::new(vec![false; 5]));
@@ -185,6 +283,7 @@ async fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         let cameras_rc = cameras.clone();
         let names_rc = cam_names.clone();
+        let saver = sync_and_save.clone();
         move |source_name, target_idx| {
             if let Some(ui) = ui_handle.upgrade() {
                 let idx = target_idx as usize;
@@ -205,6 +304,8 @@ async fn main() -> Result<(), slint::PlatformError> {
                 let mut active_flags: Vec<bool> = ui.get_cam_active().iter().collect();
                 active_flags[idx] = true;
                 ui.set_cam_active(std::rc::Rc::new(slint::VecModel::from(active_flags)).into());
+                
+                saver();
             }
         }
     });
@@ -212,6 +313,7 @@ async fn main() -> Result<(), slint::PlatformError> {
     ui.on_assign_mlp_to_button({
         let ui_handle = ui.as_weak();
         let names_rc = cam_names.clone();
+        let saver = sync_and_save.clone();
         move |cam_idx, mlp_idx| {
             if let Some(ui) = ui_handle.upgrade() {
                 let idx = cam_idx as usize;
@@ -221,7 +323,8 @@ async fn main() -> Result<(), slint::PlatformError> {
                 let slint_names: Vec<slint::SharedString> = names.iter().map(|s| s.clone().into()).collect();
                 ui.set_cam_names(std::rc::Rc::new(slint::VecModel::from(slint_names)).into());
                 
-                println!("Step 4: Assigned MLP {} to Button {}", mlp_idx + 1, cam_idx + 1);
+                saver();
+                log::info!("Assigned MLP {} to Button {}", mlp_idx + 1, cam_idx + 1);
             }
         }
     });
@@ -229,6 +332,7 @@ async fn main() -> Result<(), slint::PlatformError> {
     ui.on_assign_cam_to_slot({
         let mlps_rc = mlps_state.clone();
         let ui_handle = ui.as_weak();
+        let saver = sync_and_save.clone();
         move |mlp_idx, slot_idx, cam_idx| {
             let mut mlps = mlps_rc.borrow_mut();
             if let Some(mlp) = mlps.get_mut(mlp_idx as usize) {
@@ -241,7 +345,8 @@ async fn main() -> Result<(), slint::PlatformError> {
                         slot.source_name = format!("CAM {}", cam_idx);
                     }
                     slot.active = true;
-                    println!("Step 2: Assigned {} to MLP {} Slot {}", slot.source_name, mlp_idx + 1, slot_idx + 1);
+                    saver();
+                    log::info!("Assigned {} to MLP {} Slot {}", slot.source_name, mlp_idx + 1, slot_idx + 1);
                 }
             }
         }
@@ -285,7 +390,10 @@ async fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         let pgm_vis_rc = pgm_layer_vis.clone();
         let pvw_vis_rc = pvw_layer_vis.clone();
+        let ts_rc = transition_start.clone();
+        let saver = sync_and_save.clone();
         move || {
+            *ts_rc.borrow_mut() = Some(Instant::now());
             if let Some(ui) = ui_handle.upgrade() {
                 let pgm = ui.get_pgm_index();
                 let pvw = ui.get_pvw_index();
@@ -314,6 +422,8 @@ async fn main() -> Result<(), slint::PlatformError> {
                 let pvw_model = std::rc::Rc::new(slint::VecModel::from(pvw_vis.clone()));
                 ui.set_pgm_layers_active(pgm_model.into());
                 ui.set_pvw_layers_active(pvw_model.into());
+                
+                saver();
             }
         }
     });
@@ -322,7 +432,10 @@ async fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         let pgm_vis_rc = pgm_layer_vis.clone();
         let pvw_vis_rc = pvw_layer_vis.clone();
+        let ts_rc = transition_start.clone();
+        let saver = sync_and_save.clone();
         move || {
+            *ts_rc.borrow_mut() = Some(Instant::now());
             if let Some(ui) = ui_handle.upgrade() {
                 // For now Take is same as Cut, in future can add auto-transition
                 let pgm = ui.get_pgm_index();
@@ -349,24 +462,30 @@ async fn main() -> Result<(), slint::PlatformError> {
                 let pvw_model = std::rc::Rc::new(slint::VecModel::from(pvw_vis.clone()));
                 ui.set_pgm_layers_active(pgm_model.into());
                 ui.set_pvw_layers_active(pvw_model.into());
+                
+                saver();
             }
         }
     });
 
     ui.on_select_pvw({
         let ui_handle = ui.as_weak();
+        let saver = sync_and_save.clone();
         move |index| {
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_pvw_index(index);
+                saver();
             }
         }
     });
 
     ui.on_select_pgm({
         let ui_handle = ui.as_weak();
+        let saver = sync_and_save.clone();
         move |index| {
             if let Some(ui) = ui_handle.upgrade() {
                 ui.set_pgm_index(index);
+                saver();
             }
         }
     });
@@ -473,6 +592,7 @@ async fn main() -> Result<(), slint::PlatformError> {
     ui.on_apply_layer_settings({
         let mlps_rc = mlps_state.clone();
         let layers_rc = global_layers_state.clone();
+        let saver = sync_and_save.clone();
         move |target_id, slot_id, src, px, py, sx, sy, zm, cl, ct, cr, cb, op| {
             if target_id < 2 {
                 let mut layers = layers_rc.borrow_mut();
@@ -504,7 +624,8 @@ async fn main() -> Result<(), slint::PlatformError> {
                     layer.active = true;
                 }
             }
-            println!("Layer Settings Applied to Target {}, Slot {}: Source={}, Zoom={}", target_id, slot_id, src, zm);
+            saver();
+            log::info!("Layer Settings Applied to Target {}, Slot {}: Source={}, Zoom={}", target_id, slot_id, src, zm);
         }
     });
 
@@ -556,6 +677,7 @@ async fn main() -> Result<(), slint::PlatformError> {
         let ui_handle = ui.as_weak();
         let mlps_rc = mlps_state.clone();
         let active_idx_rc = active_mlp_idx.clone();
+        let saver = sync_and_save.clone();
         move |preset_id| {
             if let Some(ui) = ui_handle.upgrade() {
                 let mut mlps = mlps_rc.borrow_mut();
@@ -634,8 +756,16 @@ async fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
             }
+            saver();
         }
     });
+
+    // Cached MLP frames to avoid redundant composition
+    let cached_mlp_frames = std::rc::Rc::new(std::cell::RefCell::new(vec![
+        Arc::new(core::frame::VideoFrame::new_black(1920, 1080, core::frame::PixelFormat::Rgba)),
+        Arc::new(core::frame::VideoFrame::new_black(1920, 1080, core::frame::PixelFormat::Rgba)),
+        Arc::new(core::frame::VideoFrame::new_black(1920, 1080, core::frame::PixelFormat::Rgba)),
+    ]));
 
     // Main composition loop
     let timer = slint::Timer::default();
@@ -654,6 +784,7 @@ async fn main() -> Result<(), slint::PlatformError> {
         let cameras_rc = cameras.clone();
         let comp_rc = compositor.clone();
         let ndi_send_rc = ndi_sender.clone();
+        let cached_mlps = cached_mlp_frames.clone();
         
         move || {
             if let Some(ui) = ui_handle.upgrade() {
@@ -665,8 +796,44 @@ async fn main() -> Result<(), slint::PlatformError> {
                     let mlps = mlps_rc.borrow();
                     let cams = cameras_rc.borrow();
                     let names = cam_names_rc.borrow();
+                    let pgm_vis = pgm_vis_rc.borrow();
+                    let pvw_vis = pvw_vis_rc.borrow();
+                    let pgm_idx = ui.get_pgm_index() as usize;
+                    let pvw_idx = ui.get_pvw_index() as usize;
+                    let target_id = ui.get_layer_settings_target_id() as usize;
+                    let mut cached = cached_mlps.borrow_mut();
+
+                    // Optimization: Check which MLPs are actually needed for PGM, PVW or UI Preview
+                    let mut needed = [false; 3];
                     
-                    for mlp in mlps.iter() {
+                    // Main Bus check
+                    if let Some(name) = names.get(pgm_idx) {
+                        if name.starts_with("MLP ") {
+                            let id = name.trim_start_matches("MLP ").parse::<usize>().unwrap_or(1) - 1;
+                            if id < 3 { needed[id] = true; }
+                        }
+                    }
+                    if let Some(name) = names.get(pvw_idx) {
+                        if name.starts_with("MLP ") {
+                            let id = name.trim_start_matches("MLP ").parse::<usize>().unwrap_or(1) - 1;
+                            if id < 3 { needed[id] = true; }
+                        }
+                    }
+                    // Overlay layers check
+                    for i in 2..5 {
+                        if pgm_vis[i] || pvw_vis[i] { needed[i-2] = true; }
+                    }
+                    // UI Preview check
+                    if target_id >= 2 && target_id < 5 {
+                        needed[target_id - 2] = true;
+                    }
+
+                    for (i, mlp) in mlps.iter().enumerate() {
+                        if !needed[i] {
+                            mlp_frames.push(cached[i].clone());
+                            continue;
+                        }
+
                         let mut stack = Vec::new();
                         for slot in &mlp.slots {
                             if !slot.active { continue; }
@@ -694,9 +861,12 @@ async fn main() -> Result<(), slint::PlatformError> {
                         }
                         
                         let data = ui_gpu_comp.compose(&stack);
-                        mlp_frames.push(Arc::new(core::frame::VideoFrame {
-                            width: 1920, height: 1080, format: core::frame::PixelFormat::Rgba, data
-                        }));
+                        let frame = Arc::new(core::frame::VideoFrame {
+                            width: 1920, height: 1080, format: core::frame::PixelFormat::Rgba, data,
+                            timestamp: 0, // MLP is composite, so use 0 for now
+                        });
+                        cached[i] = frame.clone();
+                        mlp_frames.push(frame);
                     }
                 }
 
@@ -805,6 +975,16 @@ async fn main() -> Result<(), slint::PlatformError> {
                 let pgm_data = pgm_gpu_comp.compose(&pgm_stack);
                 let pvw_data = pvw_gpu_comp.compose(&pvw_stack);
 
+                // Latency Logging
+                {
+                    let mut ts = transition_start.borrow_mut();
+                    if let Some(start) = *ts {
+                        let duration = start.elapsed();
+                        log::debug!("Transition Latency: {}ms", duration.as_millis());
+                        *ts = None;
+                    }
+                }
+
                 // Update UI Display
                 let pvw_img = slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(
                     &pvw_data, 1920, 1080
@@ -833,7 +1013,8 @@ async fn main() -> Result<(), slint::PlatformError> {
 
                 // Sync the internal CPU compositor state for NDI sender (which still expects it for now)
                 comp.pgm_frame = Arc::new(core::frame::VideoFrame {
-                    width: 1920, height: 1080, format: core::frame::PixelFormat::Rgba, data: pgm_data
+                    width: 1920, height: 1080, format: core::frame::PixelFormat::Rgba, data: pgm_data,
+                    timestamp: 0, 
                 });
 
                 // External window & NDI Output

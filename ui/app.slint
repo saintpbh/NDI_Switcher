@@ -189,17 +189,19 @@ component StatBox {
     Rectangle {
         width: 100%;
         height: 100%;
-        background: #111;
+        background: value >= 90 ? #3d0000 : #111;
         border-radius: 4px;
         border-width: 1px;
-        border-color: #222;
+        border-color: value >= 80 ? #ff453a : #222;
+        animate border-color { duration: 250ms; }
+        animate background { duration: 250ms; }
         VerticalLayout {
             padding-top: 2px;
             padding-bottom: 2px;
             alignment: center;
             Text {
                 text: label;
-                color: #888;
+                color: value >= 80 ? #ff453a : #888;
                 font-size: 9px;
                 font-weight: 800;
                 horizontal-alignment: center;
@@ -1143,6 +1145,21 @@ export component AppWindow inherits Window {
     callback open_layer_settings(target_id: int); // name, pos_x, pos_y, scale_y, opacity
     callback toggle_layer_on_air(int, bool); // id, is_pgm
     callback apply_preset(int);
+
+    forward-focus: main-focus;
+    main-focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " ") {
+                cut();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                take();
+                return accept;
+            }
+            reject
+        }
+    }
 
     VerticalLayout {
         padding: 16px;
